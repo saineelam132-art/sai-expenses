@@ -50,8 +50,9 @@ data class BackupStatus(
  * the backup runs in its own WorkManager job, and the only thing it does to the database is read
  * it and run a WAL checkpoint.
  *
- * **It never touches raw messages.** The one thing it reads is the already-processed database,
- * and [DatabaseSnapshot] blanks the raw SMS column in the copy before it leaves the device.
+ * **It reads the database and nothing else.** It never goes near the SMS inbox, a notification
+ * or a payment screen: the only input is the already-processed database, captured messages
+ * included, which is what makes a restored ledger auditable against its own evidence.
  */
 class BackupRepository(
     private val context: Context,

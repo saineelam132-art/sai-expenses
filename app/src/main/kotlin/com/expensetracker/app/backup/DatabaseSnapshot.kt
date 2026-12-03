@@ -19,24 +19,22 @@ import java.util.zip.GZIPOutputStream
  * transactions — exactly the ones most worth backing up. [checkpoint] forces them into the main
  * file first, which is what makes the single-file copy complete.
  *
- * **Raw SMS text.** `transactions.rawMessage` holds the bank's original message body verbatim.
- * Transaction *processing* has always been local-only, and a backup that shipped the raw messages
- * off the device would quietly undo that, so [redactRawMessages] blanks that column in the copy.
- * Nothing reads it after capture — [com.expensetracker.app.accounting.TypeInferenceEngine] uses
- * it only while inferring a brand-new transaction's kind — so a restored database behaves
- * identically; the column is simply empty on restored rows.
+ * **Raw SMS text is included, deliberately.** An earlier version of this blanked
+ * `transactions.rawMessage` before upload. That is reversed: the original message is the only
+ * complete record of what the bank actually said, it is the sole source for credit transactions,
+ * and it is what makes re-parsing or hand-checking a transaction possible after the fact. A
+ * backup that dropped it would restore a ledger that could not be audited against its own
+ * evidence. The backup therefore contains the database as it stands, and the protection is the
+ * destination rather than redaction: a hidden per-app folder in the user's own Drive, readable by
+ * this app signed in as that account and by nobody else.
  */
 object DatabaseSnapshot {
 
     /** Room's database file name, as passed to `Room.databaseBuilder`. */
     const val DATABASE_NAME = "expense_tracker.db"
 
-    /** What [redactRawMessages] leaves behind, so a restored row reads as deliberately empty
-     * rather than as a parse failure. */
-    private const val REDACTED = "(original message not included in backup)"
-
     /**
-     * Writes a gzipped, redacted copy of the database to [into] and returns it.
+     * Writes a gzipped copy of the database to [into] and returns it.
      *
      * Work happens in the app's cache directory, so a half-finished snapshot is never mistaken
      * for a real one and the OS can reclaim it if the device runs short of space.
@@ -50,11 +48,11 @@ object DatabaseSnapshot {
         live.copyTo(staging, overwrite = true)
 
         try {
-            redactRawMessages(staging)
+            consolidateJournal(staging)
             gzip(staging, into)
         } finally {
             staging.delete()
-            // The redaction pass opens the copy for writing, which can leave its own journal
+            // consolidateJournal opens the copy for writing, which can leave its own journal
             // files beside it. They are of no use to anyone once the gzip is written.
             File(staging.parentFile, "${staging.name}-wal").delete()
             File(staging.parentFile, "${staging.name}-shm").delete()
@@ -75,16 +73,18 @@ object DatabaseSnapshot {
     }
 
     /**
-     * Blanks the raw bank message on every row of the copy. Also switches the copy out of WAL
-     * mode, so the redaction's own writes land in the file being uploaded rather than in a `-wal`
-     * sidecar that the upload would not include.
+     * Switches the copy out of WAL mode, so everything lives in the single file being uploaded
+     * rather than in a `-wal` sidecar that the upload would not include.
+     *
+     * [checkpoint] already emptied the live write-ahead log before the copy was taken, so this is
+     * belt-and-braces — but a `.db` file still *in* WAL mode carries a header saying so, and
+     * restoring one without its sidecar is the kind of thing that works until it doesn't.
      */
-    private fun redactRawMessages(snapshot: File) {
+    private fun consolidateJournal(snapshot: File) {
         SQLiteDatabase.openDatabase(snapshot.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             // rawQuery, not execSQL: this PRAGMA returns the resulting journal mode as a row, and
             // execSQL is documented for statements that return nothing.
             db.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
-            db.execSQL("UPDATE transactions SET rawMessage = ?", arrayOf<Any>(REDACTED))
         }
     }
 

@@ -7,11 +7,14 @@ import com.expensetracker.app.capture.screen.ScreenCaptureCoordinator
 import com.expensetracker.app.data.db.AccountEntity
 import com.expensetracker.app.data.db.RecurringBillEntity
 import com.expensetracker.app.data.db.RecurringBillStatus
+import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.diagnostics.CrashLog
 import com.expensetracker.app.notify.TransactionNotifier
 import com.expensetracker.app.worker.BudgetAlertChecker
+import com.expensetracker.core.capture.CaptureDeduplicator
 import com.expensetracker.core.model.MandateAction
 import com.expensetracker.core.model.NonTransactionEvent
+import com.expensetracker.core.model.ParsedTransaction
 import com.expensetracker.core.parser.NonTransactionClassifier
 import com.expensetracker.core.parser.ParserRegistry
 import kotlinx.coroutines.CancellationException
@@ -59,7 +62,24 @@ object TransactionCaptureProcessor {
             //
             // The arrival time is `now`, not the message's own date: several banks date their SMS
             // to the day only, so parsed.dateTime is frequently midnight and would match nothing.
-            val reconciled = ScreenCaptureCoordinator.mergeIntoParsed(context, parsed, System.currentTimeMillis())
+            val arrivedAt = System.currentTimeMillis()
+            val reconciled = ScreenCaptureCoordinator.mergeIntoParsed(context, parsed, arrivedAt)
+
+            // Is this a second report of a payment already on the books? One UPI payment normally
+            // produces a notification from the app AND an SMS from the bank, and both parse — so
+            // without this, the commonest transaction in the app is logged twice. The screen
+            // capture above can only ever be claimed by whichever of the two arrives first.
+            //
+            // The deduplicator refuses anything ambiguous, so the failure mode is a visible
+            // duplicate rather than two real payments silently collapsed into one.
+            val alreadyStored = findExistingRecordOf(app, reconciled, arrivedAt)
+            if (alreadyStored != null) {
+                app.transactionRepository.mergeSignalIntoExisting(context, alreadyStored, reconciled)
+                // Deliberately no notification and no budget check: the first signal already
+                // fired both, and this is the same payment, not a new one.
+                BackupWorker.scheduleAfterChange(context)
+                return
+            }
 
             val saved = app.transactionRepository.recordTransaction(context, reconciled, threshold)
             // Covers the late-SMS case: the capture had already given up waiting and been written
@@ -81,6 +101,45 @@ object TransactionCaptureProcessor {
             )
         }
     }
+
+    /**
+     * Loads the stored rows this signal could plausibly be a duplicate of and lets
+     * [CaptureDeduplicator] judge. Returns null when the signal is a payment of its own, which is
+     * the common case and the safe default.
+     */
+    private suspend fun findExistingRecordOf(
+        app: ExpenseTrackerApp,
+        parsed: ParsedTransaction,
+        arrivedAtMillis: Long,
+    ): TransactionEntity? {
+        val amount = parsed.amount ?: return null
+        val rows = app.database.transactionDao().findRecentByAmountAndType(
+            typeName = parsed.type.name,
+            amountValue = amount.toDouble(),
+            windowStartMillis = arrivedAtMillis - CaptureDeduplicator.WINDOW_MILLIS,
+            windowEndMillis = arrivedAtMillis + CaptureDeduplicator.WINDOW_MILLIS,
+        )
+        if (rows.isEmpty()) return null
+
+        val match = CaptureDeduplicator.findSamePayment(
+            candidates = rows.map { it.asDeduplicationCandidate() },
+            incomingAmount = amount,
+            incomingType = parsed.type,
+            incomingChannel = CaptureDeduplicator.channelOf(parsed.sourceLabel, parsed.referenceId),
+            incomingReferenceId = parsed.referenceId,
+            arrivedAtMillis = arrivedAtMillis,
+        ) ?: return null
+        return rows.firstOrNull { it.id == match.id }
+    }
+
+    private fun TransactionEntity.asDeduplicationCandidate() = CaptureDeduplicator.Candidate(
+        id = id,
+        amount = amount,
+        type = type,
+        channel = CaptureDeduplicator.channelOf(sourceLabel, referenceId),
+        referenceId = referenceId,
+        capturedAtMillis = capturedAt,
+    )
 
     private suspend fun handleNonTransactionEvent(context: Context, event: NonTransactionEvent) {
         val app = ExpenseTrackerApp.from(context)

@@ -78,6 +78,12 @@ object PaymentScreenReader {
         "scheduled", "reminder",
         // A refund/cashback is money coming back in; capturing it here would log it as a spend.
         "refund", "refunded", "cashback received",
+        // Money *arriving*. There is no payment screen on the receiving end of a UPI transfer
+        // worth reading — an incoming payment is reported by the bank's SMS, which is the only
+        // source for credits — and a received-money screen reaching this reader would be stored
+        // as a debit, since that is the only type a screen capture is ever written as. Rejecting
+        // it costs nothing and removes the possibility.
+        "received", "money added", "added to wallet", "credited",
         // History and detail screens. These show a past payment with a success status on it, so
         // without this, opening the app's own transaction list would re-capture old payments.
         "transaction details", "payment details", "transaction history", "all transactions",

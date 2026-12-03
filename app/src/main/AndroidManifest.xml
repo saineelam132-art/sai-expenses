@@ -7,11 +7,11 @@
     backend, no analytics and no third-party SDK receiving anything.
 
     One thing does leave the device, and only one: the Drive backup (see backup/). It uploads a
-    copy of the already-processed database to a hidden per-app folder in the user's OWN Google
-    Drive, reachable by this app signed in as that account and by nobody else. The raw SMS text
-    column is blanked in that copy before it is uploaded (DatabaseSnapshot.redactRawMessages), so
-    original message bodies never go anywhere. There is no other network traffic in the app, and
-    the only OAuth scope requested is drive.appdata.
+    copy of the already-processed database, the captured message text included (it is the only
+    complete record of what the bank said, and the sole source for money coming in), to a hidden
+    per-app folder in the user's OWN Google Drive, reachable by this app signed in as that account
+    and by nobody else. Not shared, not indexed, not visible in their Drive file list. There is no
+    other network traffic in the app, and the only OAuth scope requested is drive.appdata.
     -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />

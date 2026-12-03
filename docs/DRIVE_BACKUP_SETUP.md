@@ -174,10 +174,12 @@ one. The restore card is deliberately placed above those fields for this reason.
 **In:** every transaction, all accounts and balances, loans and their installment schedules,
 the credit line, friends and what they owe, custom categories, keyword rules and budgets.
 
-**Not in:** the original SMS and notification text. The `rawMessage` column is blanked in the copy
-before it is uploaded, so the bank's message bodies never leave the phone. Nothing reads that
-column after a transaction is captured, so restored data behaves identically — the column is just
-empty on restored rows.
+**Also in:** the original SMS and notification text, exactly as received. This is deliberate —
+that text is the only complete record of what the bank actually said, it is the sole source for
+money coming *in*, and it is what lets a transaction be re-checked or re-parsed later. A backup
+without it would restore a ledger that cannot be audited against its own evidence. The protection
+is where it goes, not what is left out: a hidden folder in your own Drive that only this app can
+read.
 
 **Not in:** your Google password, and any bank or UPI credential. The app has never held one.
 

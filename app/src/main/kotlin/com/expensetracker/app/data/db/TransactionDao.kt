@@ -139,27 +139,31 @@ interface TransactionDao {
     ): TransactionEntity?
 
     /**
-     * Screen-capture reconciliation (see
-     * [com.expensetracker.app.capture.screen.ScreenCaptureCoordinator]). Finds a debit of the
-     * same amount captured in a time window, so a payment read off a UPI app's success screen can
-     * be recognised as one the bank's SMS *already* produced a row for, rather than logged twice.
+     * Candidate rows that a freshly captured signal might be a second report of — see
+     * [com.expensetracker.core.capture.CaptureDeduplicator], which makes the actual decision.
      *
-     * Filtered on [TransactionEntity.capturedAt] (when the message reached this app) and not on
+     * Returns a short **list** rather than the single best row on purpose: more than one match
+     * means the app cannot tell which payment the signal belongs to, and merging on a guess would
+     * collapse two real transactions into one. The deduplicator needs to see that ambiguity to
+     * refuse it, so the query must not hide it behind a LIMIT 1.
+     *
+     * Filtered on [TransactionEntity.capturedAt] (when the signal reached this app) rather than
      * transactionDateTime: several banks date their SMS to the day only, so the stored
      * transaction time is often midnight and would never land inside a minutes-wide window.
      */
     @Query(
         """SELECT * FROM transactions
-           WHERE type = 'DEBIT'
+           WHERE type = :typeName
              AND ABS(CAST(amount AS REAL) - :amountValue) < 0.01
              AND capturedAt BETWEEN :windowStartMillis AND :windowEndMillis
-           ORDER BY capturedAt DESC LIMIT 1""",
+           ORDER BY capturedAt DESC LIMIT 8""",
     )
-    suspend fun findRecentDebitByAmount(
+    suspend fun findRecentByAmountAndType(
+        typeName: String,
         amountValue: Double,
         windowStartMillis: Long,
         windowEndMillis: Long,
-    ): TransactionEntity?
+    ): List<TransactionEntity>
 
     /**
      * The other direction: a provisional row that *was* written from a payment screen because no

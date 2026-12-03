@@ -393,7 +393,8 @@ private fun BackupSection(
 
         Text(
             "The backup lives in a hidden folder in your Drive that only this app can see — it " +
-                "won't show up among your files. Original SMS text is left out of it.",
+                "won't show up among your files. It contains everything, original bank " +
+                    "messages included, so a restore brings back the full record.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

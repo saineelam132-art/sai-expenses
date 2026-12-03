@@ -136,6 +136,26 @@ class PaymentScreenReaderTest {
     }
 
     @Test
+    fun `money arriving is never captured from a screen - credits come from SMS only`() {
+        // A screen capture is always stored as a debit, so a received-money screen slipping
+        // through would log incoming money as a spend. Credits are the SMS channel's job.
+        assertNull(
+            PaymentScreenReader.read(
+                UpiApp.PHONEPE.packageName,
+                listOf("Payment Successful", "₹500", "Received from Ravi"),
+                now,
+            ),
+        )
+        assertNull(
+            PaymentScreenReader.read(
+                UpiApp.PAYTM.packageName,
+                listOf("Money added successfully", "₹500", "Added to wallet"),
+                now,
+            ),
+        )
+    }
+
+    @Test
     fun `a screen with no success marker is not captured`() {
         assertNull(
             PaymentScreenReader.read(

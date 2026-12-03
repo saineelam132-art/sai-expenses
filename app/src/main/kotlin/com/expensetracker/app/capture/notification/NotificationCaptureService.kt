@@ -18,10 +18,10 @@ import kotlinx.coroutines.launch
  *  - For the apps we do read, the text is parsed in-memory and immediately discarded unless it
  *    matches a transaction pattern (see TransactionParser implementations) — non-matching bodies
  *    are never written to disk or logged.
- *  - Nothing read here is ever sent anywhere: parsing, categorization and storage are all local.
- *    The app's one network path is the Drive backup
- *    ([com.expensetracker.app.backup.BackupRepository]), which uploads the finished transaction
- *    table with the raw-message column blanked — never a notification body.
+ *  - Parsing, categorization and storage are all local. The app's one network path is the
+ *    Drive backup ([com.expensetracker.app.backup.BackupRepository]), which uploads the stored
+ *    database — including the captured message text, so the record stays complete — to a hidden
+ *    folder in the user's own Drive and nowhere else.
  *
  * Extend [RELEVANT_PACKAGES] via Settings (future work) if your UPI app isn't listed.
  */

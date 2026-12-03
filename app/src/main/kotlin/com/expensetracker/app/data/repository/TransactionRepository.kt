@@ -105,6 +105,86 @@ class TransactionRepository(
     }
 
     /**
+     * A second signal arrived for a payment that is already stored — a bank SMS for a debit the
+     * UPI app's notification already reported, or vice versa. Rather than inserting a duplicate,
+     * the stored row is **enriched** with whatever the new signal knows and the old one didn't.
+     *
+     * Which side wins, field by field, follows from what each channel is actually good at:
+     *  - **Account, reference number, available balance** — the bank's, always. A UPI app's
+     *    notification names none of them, so these only ever fill a gap.
+     *  - **Merchant name** — the more readable of the two ([MerchantNameQuality]). A UPI app
+     *    usually shows the shop's registered name where the bank SMS has a VPA.
+     *  - **Amount, type** — untouched. They had to match for this to be called at all.
+     *  - **Category and kind** — untouched if the user has reviewed the row. Their decision
+     *    outranks anything inferred from a later message.
+     *  - **Message text** — both are kept, appended. The bank's wording and the app's wording are
+     *    different evidence about the same payment, and the raw text is the record this app falls
+     *    back to when a parse needs checking, so discarding either would lose something.
+     *
+     * No ledger posting happens here: the stored row's posting already stands, its amount and
+     * kind are unchanged, and none of the fields written below affect what the posting engine
+     * does.
+     */
+    suspend fun mergeSignalIntoExisting(
+        context: Context,
+        existing: TransactionEntity,
+        parsed: ParsedTransaction,
+    ): TransactionEntity {
+        val incomingAccountId = accountIdFor(parsed)
+        val merged = existing.copy(
+            merchant = MerchantNameQuality.preferred(existing.merchant, parsed.merchant),
+            accountId = existing.accountId ?: incomingAccountId,
+            referenceId = existing.referenceId ?: parsed.referenceId,
+            availableBalance = parsed.availableBalance ?: existing.availableBalance,
+            // A bank SMS is a better-trusted parse than a notification, so an upgrade sticks and
+            // a downgrade is ignored.
+            parseConfidence = betterConfidence(existing.parseConfidence, parsed.confidence),
+            // The bank's own label identifies the account this really moved; "UPI App" does not.
+            sourceLabel = if (parsed.sourceLabel != MANUAL_SOURCE && existing.sourceLabel == UPI_APP_SOURCE) {
+                parsed.sourceLabel
+            } else {
+                existing.sourceLabel
+            },
+            rawMessage = appendMessage(existing.rawMessage, parsed.rawMessage),
+        )
+        transactionDao.update(merged)
+
+        // The bank's balance is ground truth, and this may be the first time it has been seen for
+        // this payment — re-anchor exactly as a freshly recorded transaction would.
+        if (parsed.availableBalance != null && merged.accountId != null) {
+            accountDao.upsert(
+                AccountEntity(
+                    id = merged.accountId,
+                    bankLabel = parsed.sourceLabel,
+                    lastFourDigits = parsed.accountHint,
+                    latestBalance = parsed.availableBalance,
+                    balanceAsOfMillis = merged.transactionDateTime.atZone(ZoneId.systemDefault())
+                        .toInstant().toEpochMilli(),
+                    lastUpdated = System.currentTimeMillis(),
+                ),
+            )
+        }
+
+        requestBackup(context)
+        return merged
+    }
+
+    private fun betterConfidence(existing: ParseConfidence, incoming: ParseConfidence): ParseConfidence =
+        if ((CONFIDENCE_RANK[incoming] ?: 0) > (CONFIDENCE_RANK[existing] ?: 0)) {
+            incoming
+        } else {
+            existing
+        }
+
+    /** Keeps both messages, separated, and never duplicates one that is already there. */
+    private fun appendMessage(existing: String, incoming: String): String = when {
+        incoming.isBlank() -> existing
+        existing.isBlank() -> incoming
+        existing.contains(incoming) -> existing
+        else -> "$existing\n--- also reported as ---\n$incoming"
+    }
+
+    /**
      * User corrected a transaction's category from the review/transaction list screen.
      *
      * Tagging something as Investments also sets its accounting **kind**, because that's the only
@@ -383,6 +463,17 @@ class TransactionRepository(
 
     private companion object {
         const val MANUAL_SOURCE = "Manual"
+
+        /** Source label the UPI app notification parser writes. */
+        const val UPI_APP_SOURCE = "UPI App"
+
+        /** Lets two parse confidences be compared without giving ParseConfidence an ordering it
+         * doesn't otherwise need. */
+        val CONFIDENCE_RANK = mapOf(
+            ParseConfidence.UNPARSED to 0,
+            ParseConfidence.LOW to 1,
+            ParseConfidence.HIGH to 2,
+        )
 
         /** Manual kinds where money comes *in* rather than goes out. */
         val CREDITING_KINDS = setOf(

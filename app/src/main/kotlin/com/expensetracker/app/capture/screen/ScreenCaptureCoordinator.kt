@@ -64,32 +64,52 @@ object ScreenCaptureCoordinator {
             val app = ExpenseTrackerApp.from(context)
             val dao = app.database.transactionDao()
 
-            val existing = dao.findRecentDebitByAmount(
+            // The whole candidate list, not just the newest: more than one debit of this amount
+            // in the window means the app cannot tell which one this screen belongs to, and
+            // guessing would put one shop's name on another shop's transaction.
+            val candidates = dao.findRecentByAmountAndType(
+                typeName = TransactionType.DEBIT.name,
                 amountValue = capture.amount.toDouble(),
                 windowStartMillis = capture.capturedAtMillis - CaptureReconciler.MATCH_WINDOW_MILLIS,
                 windowEndMillis = capture.capturedAtMillis + CaptureReconciler.MATCH_WINDOW_MILLIS,
             )
 
+            val ownProvisional = candidates.firstOrNull { isScreenSourced(it) }
+            if (ownProvisional != null) {
+                // This payment's capture already gave up waiting and was written as a provisional
+                // row. Re-reading the same screen — which happens if the confirmation is left on
+                // display longer than the match window — must not write a second one, and the
+                // queue can no longer stop it because the capture was removed when it flushed.
+                Log.d(
+                    LOG_TAG,
+                    "already recorded as provisional txn #${ownProvisional.id}; " +
+                        "ignoring re-read of ${capture.amount}",
+                )
+                return
+            }
+
+            val fromMessage = candidates.filterNot { isScreenSourced(it) }
+            if (fromMessage.size > 1) {
+                // Two same-amount debits already stored. One of them is almost certainly this
+                // payment, so queuing would risk a duplicate, and renaming would risk relabelling
+                // the wrong one. Doing nothing loses only the name improvement.
+                Log.d(
+                    LOG_TAG,
+                    "${fromMessage.size} stored debits of ${capture.amount} in the window — " +
+                        "too ambiguous to attribute this screen, skipping",
+                )
+                return
+            }
+
+            val existing = fromMessage.singleOrNull()
             if (existing != null) {
-                if (isScreenSourced(existing)) {
-                    // This payment's capture already gave up waiting and was written as a
-                    // provisional row. Re-reading the same screen — which happens if the user
-                    // leaves the confirmation up longer than the match window — must not write a
-                    // second one, and the queue can no longer stop it, because the capture was
-                    // removed from the queue when it was flushed.
-                    Log.d(
-                        LOG_TAG,
-                        "already recorded as provisional txn #${existing.id}; ignoring re-read of ${capture.amount}",
-                    )
-                } else {
-                    // The message got here first. Nothing to queue — just improve the row it wrote.
-                    val updated = app.transactionRepository.applyBetterMerchantName(context, existing, capture.payee)
-                    Log.d(
-                        LOG_TAG,
-                        "merged into existing txn #${existing.id}: ${capture.amount} " +
-                            "payee '${existing.merchant}' -> '${updated.merchant}'",
-                    )
-                }
+                // The message got here first. Nothing to queue — just improve the row it wrote.
+                val updated = app.transactionRepository.applyBetterMerchantName(context, existing, capture.payee)
+                Log.d(
+                    LOG_TAG,
+                    "merged into existing txn #${existing.id}: ${capture.amount} " +
+                        "payee '${existing.merchant}' -> '${updated.merchant}'",
+                )
                 return
             }
 

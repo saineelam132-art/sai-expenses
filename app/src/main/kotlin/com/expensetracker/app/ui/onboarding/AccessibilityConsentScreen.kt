@@ -112,12 +112,12 @@ fun AccessibilityConsentScreen(onDone: () -> Unit) {
                         "for each label on screen. No picture of your payment screen is ever taken.",
                 )
                 Bullet("It never taps, types or swipes anything for you.")
-                // The only network path in the app is backup/, which uploads the processed
-                // database (with the raw-message column blanked) and nothing else.
+                // The only network path in the app is backup/, which uploads the stored
+                // database and nothing else. Screen text is never stored, so it is never in it.
                 Bullet(
-                    "Nothing it reads is sent anywhere. The only thing this app ever uploads is " +
-                        "your Drive backup, which is the finished transaction list — not screen " +
-                        "text, and not the original messages.",
+                    "Nothing it reads off a screen is stored or sent anywhere. The only thing " +
+                        "this app uploads is your own Drive backup of the transaction list it " +
+                        "has already saved.",
                 )
             }
         }
