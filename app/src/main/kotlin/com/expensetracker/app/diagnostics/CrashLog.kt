@@ -10,8 +10,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Minimal local error/crash log — deliberately not a third-party crash-reporting SDK, to keep
- * the "nothing leaves the device" privacy guarantee. Appends timestamped entries to a plain text
+ * Minimal local error/crash log — deliberately not a third-party crash-reporting SDK. Crash
+ * reports would be a second thing leaving the device, uploaded to someone else's servers rather
+ * than to the user's own Drive, which is a different proposition entirely from the backup and not
+ * one this app makes. Appends timestamped entries to a plain text
  * file in app-private storage so a future crash is diagnosable from this file instead of
  * requiring a fresh `adb logcat` pull every time.
  *

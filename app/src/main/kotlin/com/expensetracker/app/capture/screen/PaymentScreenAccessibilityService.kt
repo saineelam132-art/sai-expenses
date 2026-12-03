@@ -19,7 +19,9 @@ import kotlinx.coroutines.launch
  * **No screenshots and no OCR, anywhere in this path.** Every label on screen is already a string
  * in the node tree; [collectText] walks that tree and collects those strings. Nothing captures a
  * bitmap, nothing decodes an image, and no image of a payment screen exists in memory, on disk,
- * or in any outbound request — there are no outbound requests in this app at all. Beyond privacy,
+ * or in any outbound request. Nothing read here is uploaded either: the app's only network path
+ * is the Drive backup, which sends the finished transaction table and not screen text. Beyond
+ * privacy,
  * it is simply the better engineering: reading strings is microseconds of work where image
  * processing would be tens of milliseconds per frame on a screen that redraws constantly.
  *

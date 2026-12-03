@@ -2,6 +2,7 @@ package com.expensetracker.app.capture
 
 import android.content.Context
 import com.expensetracker.app.ExpenseTrackerApp
+import com.expensetracker.app.backup.BackupWorker
 import com.expensetracker.app.capture.screen.ScreenCaptureCoordinator
 import com.expensetracker.app.data.db.AccountEntity
 import com.expensetracker.app.data.db.RecurringBillEntity
@@ -66,6 +67,10 @@ object TransactionCaptureProcessor {
             ScreenCaptureCoordinator.supersedeProvisionalFor(context, saved)
             TransactionNotifier.notify(context, saved)
             BudgetAlertChecker.checkAfterTransaction(context, saved)
+            // Queue a Drive backup. This only enqueues WorkManager work — it does no network I/O
+            // here and cannot fail this capture. Repeated calls coalesce, so the three messages
+            // one card payment can produce still result in a single upload.
+            BackupWorker.scheduleAfterChange(context)
         } catch (c: CancellationException) {
             throw c // structured concurrency: cancellation must propagate, never be swallowed
         } catch (t: Throwable) {

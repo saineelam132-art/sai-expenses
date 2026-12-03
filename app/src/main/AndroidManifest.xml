@@ -2,14 +2,26 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-    Privacy note: RECEIVE_SMS/READ_SMS are used only to parse bank/UPI transaction alerts
-    on-device (core/ module). No SMS content, bank credentials, or transaction data ever
-    leaves the device — there is no network/backend code in this app at all.
+    Privacy note. RECEIVE_SMS/READ_SMS are used only to parse bank/UPI transaction alerts
+    on-device (core/ module). All parsing, categorization and accounting is local: there is no
+    backend, no analytics and no third-party SDK receiving anything.
+
+    One thing does leave the device, and only one: the Drive backup (see backup/). It uploads a
+    copy of the already-processed database to a hidden per-app folder in the user's OWN Google
+    Drive, reachable by this app signed in as that account and by nobody else. The raw SMS text
+    column is blanked in that copy before it is uploaded (DatabaseSnapshot.redactRawMessages), so
+    original message bodies never go anywhere. There is no other network traffic in the app, and
+    the only OAuth scope requested is drive.appdata.
     -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Drive backup only. See the privacy note above. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Biometric app lock. USE_BIOMETRIC is normal-level: granted at install, no prompt. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:name=".ExpenseTrackerApp"

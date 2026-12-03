@@ -72,6 +72,20 @@ dependencies {
     implementation("androidx.paging:paging-compose:3.3.0")
 
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+
+    // The system fingerprint/face dialog, and the device-PIN fallback behind it.
+    implementation("androidx.biometric:biometric:1.1.0")
+    // BiometricPrompt requires a FragmentActivity, so MainActivity extends one. Declared
+    // explicitly because biometric 1.1.0 would otherwise pin fragment to a much older version.
+    implementation("androidx.fragment:fragment-ktx:1.8.2")
+
+    // Google sign-in, used for one OAuth scope: drive.appdata, so the app can write its own
+    // backups into a hidden per-app folder in the user's Drive. Deliberately NOT accompanied by
+    // google-api-services-drive / google-api-client-android: those pull in Guava, the legacy
+    // Apache HTTP stack and a JSON library, need several exclude and packaging rules to dedupe,
+    // and add megabytes -- all to make four REST calls that HttpURLConnection and org.json (both
+    // already in the platform) make just as well. See backup/DriveAppDataClient.
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 

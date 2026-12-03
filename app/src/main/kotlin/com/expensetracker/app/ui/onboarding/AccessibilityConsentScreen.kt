@@ -112,10 +112,12 @@ fun AccessibilityConsentScreen(onDone: () -> Unit) {
                         "for each label on screen. No picture of your payment screen is ever taken.",
                 )
                 Bullet("It never taps, types or swipes anything for you.")
-                // Enforced by there being no networking code anywhere in the project.
+                // The only network path in the app is backup/, which uploads the processed
+                // database (with the raw-message column blanked) and nothing else.
                 Bullet(
-                    "Nothing leaves your phone. This app has no internet code in it at all — " +
-                        "the same as the SMS reading you already turned on.",
+                    "Nothing it reads is sent anywhere. The only thing this app ever uploads is " +
+                        "your Drive backup, which is the finished transaction list — not screen " +
+                        "text, and not the original messages.",
                 )
             }
         }

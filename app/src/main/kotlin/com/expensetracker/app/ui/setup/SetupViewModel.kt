@@ -68,6 +68,15 @@ class SetupViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         .map { it.filter { a -> a.category == LedgerAccountCategory.MANUAL_ASSET } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /**
+     * Whether this install already has transactions. Drives the restore offer: restoring over a
+     * database that is already in use would discard it, so the offer is only made freely on a
+     * fresh install.
+     */
+    val hasLocalData: StateFlow<Boolean> = app.database.transactionDao().observeTotalCount()
+        .map { it > 0 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     val contacts: StateFlow<List<ContactEntity>> = app.database.contactDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

@@ -1,6 +1,8 @@
 package com.expensetracker.app.ui.settings
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +34,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.expensetracker.app.backup.BackupStatus
+import com.expensetracker.app.backup.DriveAuth
 import com.expensetracker.app.ui.AppViewModelFactory
+import com.expensetracker.app.ui.lock.AppLock
+import com.expensetracker.app.ui.lock.LockCapability
 import com.expensetracker.app.ui.onboarding.isPaymentScreenReaderEnabled
 import com.expensetracker.core.model.Category
 import kotlinx.coroutines.launch
@@ -81,6 +87,55 @@ fun SettingsScreen(
             TextButton(onClick = onOpenScreenReader) {
                 Text(if (screenReaderOn) "About payment-screen reading" else "Set up payment-screen reading")
             }
+        }
+
+        item { HorizontalDivider() }
+        item { SectionTitle("Backup to Google Drive") }
+        item {
+            val status by viewModel.backupStatus.collectAsState()
+            val signInLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                viewModel.onGoogleAccountPicked(DriveAuth.accountFromResult(result.data)?.email)
+            }
+            BackupSection(
+                status = status,
+                onSignIn = { signInLauncher.launch(DriveAuth.signInIntent(context)) },
+                onSignOut = viewModel::signOutOfBackup,
+                onBackUpNow = viewModel::backUpNow,
+                onToggle = viewModel::setDriveBackupEnabled,
+            )
+        }
+
+        item { HorizontalDivider() }
+        item { SectionTitle("App lock") }
+        item {
+            val lockEnabled by viewModel.appLockEnabled.collectAsState()
+            val capability = remember { AppLock.capability(context) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Ask for fingerprint or PIN each time")
+                Switch(checked = lockEnabled, onCheckedChange = viewModel::setAppLockEnabled)
+            }
+            Text(
+                when (capability) {
+                    LockCapability.BIOMETRIC_AND_CREDENTIAL ->
+                        "Uses your fingerprint, with your phone's PIN or pattern as a fallback."
+                    LockCapability.CREDENTIAL_ONLY ->
+                        "No fingerprint is enrolled on this phone, so the app asks for your PIN, " +
+                            "pattern or password instead."
+                    LockCapability.NOTHING_ENROLLED ->
+                        "This phone has no screen lock set up, so there is nothing for the app to " +
+                            "ask for. Set a fingerprint or PIN in your phone's settings and this " +
+                            "starts working — until then the lock lets you straight through."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Capturing transactions in the background keeps working while the app is locked.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         item { HorizontalDivider() }
@@ -258,4 +313,109 @@ private fun String.toBigDecimalOrNull(): BigDecimal? = try {
     BigDecimal(this)
 } catch (_: NumberFormatException) {
     null
+}
+
+/**
+ * The backup panel. Its job is to make the state of backups *visible* rather than assumed —
+ * "Last backed up" is the whole point, because a backup you believe in and that isn't running is
+ * worse than none.
+ */
+@Composable
+private fun BackupSection(
+    status: BackupStatus,
+    onSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+    onBackUpNow: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Back up to Drive")
+            Switch(checked = status.enabled, onCheckedChange = onToggle)
+        }
+
+        if (status.accountEmail == null) {
+            Text(
+                "Sign in with Google to keep a private copy of your data in your own Drive, so a " +
+                    "lost or wiped phone doesn't lose it. This is only for the backup — it has " +
+                    "nothing to do with your bank or UPI accounts, and no financial login is " +
+                    "involved.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onSignIn) { Text("Sign in with Google") }
+            return@Column
+        }
+
+        Text(
+            "Account: ${status.accountEmail}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "Last backed up: ${formatBackupTime(status.lastSuccessMillis)}",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+        )
+
+        // Shown only when it is actually useful: a stale "last attempt" line beside a recent
+        // success is noise, but an attempt *after* the last success means something is failing.
+        val attempt = status.lastAttemptMillis
+        if (attempt != null && (status.lastSuccessMillis == null || attempt > status.lastSuccessMillis)) {
+            Text(
+                "Last tried: ${formatBackupTime(attempt)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (status.configuredButNeverSucceeded) {
+            Text(
+                "No backup has completed yet. If this stays empty, press Back up now and check " +
+                    "the message below.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        status.lastError?.let { error ->
+            Text(
+                "Last problem: $error",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Row {
+            TextButton(onClick = onBackUpNow) { Text("Back up now") }
+            TextButton(onClick = onSignOut) { Text("Sign out") }
+        }
+
+        Text(
+            "The backup lives in a hidden folder in your Drive that only this app can see — it " +
+                "won't show up among your files. Original SMS text is left out of it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** "3 minutes ago" beats a timestamp here: the question being asked is "is this working *now*",
+ * and a date needs mental arithmetic to answer it. */
+private fun formatBackupTime(millis: Long?): String {
+    if (millis == null) return "never"
+    val elapsed = System.currentTimeMillis() - millis
+    val minutes = elapsed / 60_000
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes ${if (minutes == 1L) "minute" else "minutes"} ago"
+        minutes < 24 * 60 -> {
+            val hours = minutes / 60
+            "$hours ${if (hours == 1L) "hour" else "hours"} ago"
+        }
+        else -> {
+            val days = minutes / (24 * 60)
+            "$days ${if (days == 1L) "day" else "days"} ago"
+        }
+    }
 }

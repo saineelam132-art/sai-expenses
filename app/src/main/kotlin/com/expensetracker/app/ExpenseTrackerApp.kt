@@ -5,6 +5,8 @@ import android.content.Context
 import com.expensetracker.app.accounting.LedgerPostingEngine
 import com.expensetracker.app.accounting.SLICE_LEDGER_ACCOUNT_ID
 import com.expensetracker.app.accounting.TypeInferenceEngine
+import com.expensetracker.app.backup.BackupRepository
+import com.expensetracker.app.backup.BackupWorker
 import com.expensetracker.app.capture.screen.ScreenCaptureCoordinator
 import com.expensetracker.app.data.db.AppDatabase
 import com.expensetracker.app.data.db.LedgerAccountCategory
@@ -52,6 +54,8 @@ class ExpenseTrackerApp : Application() {
         private set
     lateinit var transactionRepository: TransactionRepository
         private set
+    lateinit var backupRepository: BackupRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -92,7 +96,12 @@ class ExpenseTrackerApp : Application() {
             database.customCategoryDao(),
         )
 
+        // Built after the database, read by BackupWorker, and touching nothing in the capture
+        // path: a backup only ever reads the already-processed database.
+        backupRepository = BackupRepository(this, database)
+
         WeeklySummaryWorker.schedule(this)
+        BackupWorker.schedulePeriodic(this)
 
         // A payment read off a UPI app's screen waits a few minutes for the bank's SMS before it
         // is written as a provisional transaction. If the process was killed during that wait —

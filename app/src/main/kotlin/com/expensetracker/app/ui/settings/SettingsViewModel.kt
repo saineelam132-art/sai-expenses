@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.ExpenseTrackerApp
+import com.expensetracker.app.backup.BackupStatus
+import com.expensetracker.app.backup.BackupWorker
+import com.expensetracker.app.backup.DriveAuth
 import com.expensetracker.app.data.db.BudgetEntity
 import com.expensetracker.app.data.db.KeywordRuleEntity
 import com.expensetracker.app.diagnostics.CrashLog
@@ -32,6 +35,17 @@ class SettingsViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
     val encryptedBackupEnabled: StateFlow<Boolean> =
         app.settingsRepository.encryptedBackupEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val appLockEnabled: StateFlow<Boolean> =
+        app.settingsRepository.appLockEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    /** Drive backup state, for the "Last backed up" line. */
+    val backupStatus: StateFlow<BackupStatus> =
+        app.backupRepository.status.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            BackupStatus(enabled = true, accountEmail = null, lastSuccessMillis = null, lastAttemptMillis = null, lastError = null),
+        )
+
     val keywordRules: StateFlow<List<KeywordRuleEntity>> =
         app.database.keywordRuleDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -48,6 +62,40 @@ class SettingsViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
 
     fun setEncryptedBackupEnabled(enabled: Boolean) {
         viewModelScope.launch { app.settingsRepository.setEncryptedBackupEnabled(enabled) }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { app.settingsRepository.setAppLockEnabled(enabled) }
+    }
+
+    fun setDriveBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.backupRepository.setEnabled(enabled)
+            if (enabled) BackupWorker.runNow(app)
+        }
+    }
+
+    /** The Google account picker came back. Storing the address is what switches backups on; the
+     * first upload is kicked off immediately so the user sees "Last backed up" fill in rather
+     * than having to trust that it will. */
+    fun onGoogleAccountPicked(email: String?) {
+        viewModelScope.launch {
+            app.backupRepository.setAccount(email)
+            if (email != null) BackupWorker.runNow(app)
+        }
+    }
+
+    fun signOutOfBackup() {
+        viewModelScope.launch {
+            runCatching { DriveAuth.client(app).signOut() }
+            app.backupRepository.setAccount(null)
+        }
+    }
+
+    /** "Back up now" — uploads even if nothing changed, because the point of pressing it is to
+     * find out whether backup works at all. */
+    fun backUpNow() {
+        BackupWorker.runNow(app)
     }
 
     fun addOrUpdateKeywordRule(keyword: String, category: Category) {

@@ -45,8 +45,13 @@ fun SetupScreen(factory: AppViewModelFactory) {
     val contacts by viewModel.contacts.collectAsState()
     val ownNameVariants by viewModel.ownNameVariants.collectAsState()
     val creditLine by viewModel.creditLine.collectAsState()
+    val hasLocalData by viewModel.hasLocalData.collectAsState()
 
     LazyColumn(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Above everything else on purpose — see RestoreFromBackupSection. Answering "how much
+        // cash do you have" before restoring is what creates two sets of books.
+        item { RestoreFromBackupSection(hasLocalData = hasLocalData) }
+
         item { SectionTitle("Your name") }
         item {
             Text(

@@ -6,6 +6,16 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 
+/**
+ * The schema version the running app expects. A top-level constant rather than a companion
+ * member so it can be used in the [Database] annotation itself, and so restore can compare a
+ * downloaded backup's `PRAGMA user_version` against it — see
+ * [com.expensetracker.app.backup.DatabaseRestore], which refuses a mismatch rather than let
+ * [RoomDatabase.Builder.fallbackToDestructiveMigration] silently drop every table in the
+ * database it was just asked to recover.
+ */
+const val APP_DATABASE_VERSION = 6
+
 @Database(
     entities = [
         TransactionEntity::class,
@@ -34,7 +44,7 @@ import androidx.room.TypeConverters
     // preserving old local test data isn't worth the risk of an unverifiable migration (this
     // environment has no Android SDK to actually run one against). Uninstall and reinstall the
     // app after this update.
-    version = 6,
+    version = APP_DATABASE_VERSION,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

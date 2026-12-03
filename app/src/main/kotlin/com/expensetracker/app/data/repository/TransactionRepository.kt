@@ -3,6 +3,7 @@ package com.expensetracker.app.data.repository
 import android.content.Context
 import com.expensetracker.app.accounting.LedgerPostingEngine
 import com.expensetracker.app.accounting.TypeInferenceEngine
+import com.expensetracker.app.backup.BackupWorker
 import com.expensetracker.app.data.db.AccountDao
 import com.expensetracker.app.data.db.AccountEntity
 import com.expensetracker.app.data.db.CustomCategoryDao
@@ -30,6 +31,15 @@ class TransactionRepository(
     private val ledgerPostingEngine: LedgerPostingEngine,
     private val customCategoryDao: CustomCategoryDao,
 ) {
+    /**
+     * Queues a Drive backup after a write that changed the ledger.
+     *
+     * Called at the *end* of each mutating method rather than from a database trigger, so it
+     * reflects "a change the user would be upset to lose" rather than every incidental write.
+     * It only enqueues WorkManager work: no network, no disk beyond that, and nothing that can
+     * fail the operation it follows.
+     */
+    private fun requestBackup(context: Context) = BackupWorker.scheduleAfterChange(context)
     /**
      * Runs a freshly parsed message through categorization + kind inference, persists it, posts
      * its accounting effect to the ledger, and updates the account's running balance if the
@@ -122,6 +132,7 @@ class TransactionRepository(
             return
         }
         transactionDao.update(recategorized)
+        requestBackup(context)
     }
 
     /**
@@ -184,6 +195,7 @@ class TransactionRepository(
         )
         transactionDao.update(updated)
         ledgerPostingEngine.post(context, updated)
+        requestBackup(context)
     }
 
     /**
@@ -235,6 +247,7 @@ class TransactionRepository(
         // Cash-on-hand is a ledger bucket, so a manual cash spend has to post as a withdrawal
         // from it; a plain Expense would only ever move a bank balance, which this isn't.
         ledgerPostingEngine.post(context, saved)
+        requestBackup(context)
         return saved
     }
 
@@ -284,6 +297,7 @@ class TransactionRepository(
 
         val saved = entity.copy(id = transactionDao.insert(entity))
         ledgerPostingEngine.post(context, saved)
+        requestBackup(context)
         return saved
     }
 

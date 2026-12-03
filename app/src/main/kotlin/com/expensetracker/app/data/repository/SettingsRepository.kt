@@ -52,6 +52,18 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[SCREEN_READER_PROMPT_SEEN] = seen }
     }
 
+    /**
+     * Whether the app asks for a fingerprint (or the device PIN) every time it comes to the
+     * foreground. Defaults to **on**: this app shows net worth, balances and every transaction,
+     * so the safe default is the protective one, and someone who wants it off can say so.
+     */
+    val appLockEnabled: Flow<Boolean> =
+        context.dataStore.data.map { it[APP_LOCK_ENABLED] ?: true }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[APP_LOCK_ENABLED] = enabled }
+    }
+
     /** Name variants that identify "this is me" as a payee — used to tell a Slice loan
      * disbursement (sent to myself) apart from a Slice-funded payment to a merchant. */
     val ownNameVariants: Flow<Set<String>> =
@@ -68,6 +80,7 @@ class SettingsRepository(private val context: Context) {
         private val ENCRYPTED_BACKUP_ENABLED = booleanPreferencesKey("encrypted_backup_enabled")
         private val WEEKLY_SUMMARY_ENABLED = booleanPreferencesKey("weekly_summary_enabled")
         private val SCREEN_READER_PROMPT_SEEN = booleanPreferencesKey("screen_reader_prompt_seen")
+        private val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         private val OWN_NAME_VARIANTS = stringSetPreferencesKey("own_name_variants")
     }
 }
