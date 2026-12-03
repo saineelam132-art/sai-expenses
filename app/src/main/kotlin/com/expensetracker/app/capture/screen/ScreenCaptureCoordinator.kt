@@ -9,6 +9,8 @@ import com.expensetracker.core.capture.CaptureReconciler
 import com.expensetracker.core.capture.MerchantNameQuality
 import com.expensetracker.core.capture.PaymentScreenCapture
 import com.expensetracker.core.model.ParsedTransaction
+import com.expensetracker.core.model.TransactionKind
+import com.expensetracker.core.model.TransactionType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -68,14 +70,26 @@ object ScreenCaptureCoordinator {
                 windowEndMillis = capture.capturedAtMillis + CaptureReconciler.MATCH_WINDOW_MILLIS,
             )
 
-            if (existing != null && !isScreenSourced(existing)) {
-                // The message got here first. Nothing to queue — just improve the row it wrote.
-                val updated = app.transactionRepository.applyBetterMerchantName(context, existing, capture.payee)
-                Log.d(
-                    LOG_TAG,
-                    "merged into existing txn #${existing.id}: ${capture.amount} " +
-                        "payee '${existing.merchant}' -> '${updated.merchant}'",
-                )
+            if (existing != null) {
+                if (isScreenSourced(existing)) {
+                    // This payment's capture already gave up waiting and was written as a
+                    // provisional row. Re-reading the same screen — which happens if the user
+                    // leaves the confirmation up longer than the match window — must not write a
+                    // second one, and the queue can no longer stop it, because the capture was
+                    // removed from the queue when it was flushed.
+                    Log.d(
+                        LOG_TAG,
+                        "already recorded as provisional txn #${existing.id}; ignoring re-read of ${capture.amount}",
+                    )
+                } else {
+                    // The message got here first. Nothing to queue — just improve the row it wrote.
+                    val updated = app.transactionRepository.applyBetterMerchantName(context, existing, capture.payee)
+                    Log.d(
+                        LOG_TAG,
+                        "merged into existing txn #${existing.id}: ${capture.amount} " +
+                            "payee '${existing.merchant}' -> '${updated.merchant}'",
+                    )
+                }
                 return
             }
 
@@ -136,6 +150,11 @@ object ScreenCaptureCoordinator {
     suspend fun supersedeProvisionalFor(context: Context, saved: TransactionEntity) {
         try {
             if (isScreenSourced(saved)) return
+            // Only a debit that the pipeline read as plain spending can be the same payment a
+            // confirmation screen showed. Without this, a credit or a self-transfer that happens
+            // to be the same amount inside the window would delete a provisional row recording a
+            // payment that really happened — losing it, which is the one outcome worth avoiding.
+            if (saved.type != TransactionType.DEBIT || saved.kind != TransactionKind.EXPENSE) return
             val amount = saved.amount ?: return
             val app = ExpenseTrackerApp.from(context)
             val provisional = app.database.transactionDao().findProvisionalScreenCapture(

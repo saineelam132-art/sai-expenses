@@ -37,7 +37,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.expensetracker.app.ExpenseTrackerApp
-import kotlinx.coroutines.launch
 import com.expensetracker.app.ui.balancesheet.BalanceSheetScreen
 import com.expensetracker.app.ui.bills.BillsScreen
 import com.expensetracker.app.ui.dashboard.DashboardScreen
@@ -52,6 +51,7 @@ import com.expensetracker.app.ui.settings.SettingsScreen
 import com.expensetracker.app.ui.setup.SetupScreen
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import com.expensetracker.app.ui.transactions.TransactionListScreen
+import kotlinx.coroutines.launch
 
 private sealed class Destination(val route: String, val label: String) {
     data object Dashboard : Destination("dashboard", "Dashboard")
