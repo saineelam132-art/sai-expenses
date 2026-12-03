@@ -61,6 +61,20 @@ class TypeInferenceEngine(
     private val transactionDao: TransactionDao,
     private val settingsRepository: SettingsRepository,
 ) {
+    private companion object {
+        /**
+         * Shortest Friend identifier allowed to match a payee.
+         *
+         * Matching is a plain substring test, which is what makes a VPA like
+         * "ganeshwarreddy@ybl" match the identifier "ganeshwar" — useful, and worth keeping. But
+         * with no floor, a two- or three-character identifier matches almost any text: "at" and
+         * "pm" both appear inside a timestamp, so a stray short identifier could quietly file
+         * unrelated payments as money lent to a friend. Four characters keeps the useful case and
+         * removes the accidental one.
+         */
+        const val MIN_IDENTIFIER_LENGTH = 4
+    }
+
     suspend fun infer(candidate: TransactionEntity): InferredKind {
         val amount = candidate.amount ?: return InferredKind(defaultFor(candidate.type))
         val searchText = "${candidate.merchant.orEmpty()} ${candidate.sourceLabel}"
@@ -93,8 +107,8 @@ class TypeInferenceEngine(
         if (normalizedMerchant != null) {
             val contact = contactDao.getAllOnce().firstOrNull { contact ->
                 contact.knownIdentifiers.split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
+                    .map { it.trim().lowercase() }
+                    .filter { it.length >= MIN_IDENTIFIER_LENGTH }
                     .any { normalizedMerchant.contains(it) }
             }
             if (contact != null) {
