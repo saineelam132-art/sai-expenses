@@ -122,8 +122,9 @@ fun SectorDonutChart(
         }
 
         Spacer(Modifier.height(12.dp))
-        // The legend is not optional: three of the sector hues sit under 3:1 contrast on white,
-        // so the figures beside each swatch are what actually carry identity.
+        // The legend is not optional: two of the sector hues sit under 3:1 contrast against the
+        // cream card surface, and twelve distinct hues cannot all be told apart pairwise anyway,
+        // so the labels and figures beside each swatch are what actually carry identity.
         slices.forEach { slice ->
             val pct = if (total > 0) (slice.value / total * 100) else 0.0
             Row(
@@ -167,7 +168,10 @@ fun SectorBarChart(slices: List<ChartSlice>, valueLabel: (Double) -> String, mod
                         .fillMaxWidth()
                         .height(8.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(MaterialTheme.colorScheme.surface),
+                        // The recessed track, not the card color: these bars are drawn on a card
+                        // that *is* colorScheme.surface, so a surface-colored track would be
+                        // invisible and the bar would look like it had no scale behind it.
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                 ) {
                     Box(
                         Modifier

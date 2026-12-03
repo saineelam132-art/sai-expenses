@@ -5,6 +5,7 @@ import android.content.Context
 import com.expensetracker.app.accounting.LedgerPostingEngine
 import com.expensetracker.app.accounting.SLICE_LEDGER_ACCOUNT_ID
 import com.expensetracker.app.accounting.TypeInferenceEngine
+import com.expensetracker.app.capture.screen.ScreenCaptureCoordinator
 import com.expensetracker.app.data.db.AppDatabase
 import com.expensetracker.app.data.db.LedgerAccountCategory
 import com.expensetracker.app.data.db.LedgerAccountDao
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.math.BigDecimal
 
@@ -91,6 +93,15 @@ class ExpenseTrackerApp : Application() {
         )
 
         WeeklySummaryWorker.schedule(this)
+
+        // A payment read off a UPI app's screen waits a few minutes for the bank's SMS before it
+        // is written as a provisional transaction. If the process was killed during that wait —
+        // which on an aggressive OEM build is routine for an accessibility service — the queued
+        // capture is still on disk, so it is flushed here rather than lost. Off the main thread:
+        // it touches both DataStore and Room.
+        applicationScope.launch(Dispatchers.IO) {
+            ScreenCaptureCoordinator.flushOverdue(this@ExpenseTrackerApp)
+        }
     }
 
     companion object {

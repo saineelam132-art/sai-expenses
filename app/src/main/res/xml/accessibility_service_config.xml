@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Scope for PaymentScreenAccessibilityService.
+
+android:packageNames is the important line. It is enforced by the system, not by the app: with it
+set, Android delivers this service accessibility events from these three UPI apps only. Events
+from messaging apps, browsers, banking apps and the launcher never reach it, so the service cannot
+observe them even if its own code were wrong.
+
+android:canRetrieveWindowContent is required to read the text of a screen. It grants reading the
+node tree — the strings Android already keeps for every on-screen label. It does not grant taking
+a screenshot; that is canTakeScreenshot, which is deliberately absent, and this app does no image
+capture or OCR of any kind.
+
+flagDefault only: no flagRequestTouchExplorationMode, no flagRequestFilterKeyEvents, no
+flagRetrieveInteractiveWindows. This service observes one kind of screen and never acts on behalf
+of the user.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="300"
+    android:packageNames="com.phonepe.app,com.google.android.apps.nbu.paisa.user,net.one97.paytm"
+    android:summary="@string/accessibility_service_summary" />

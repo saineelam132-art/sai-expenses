@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Expense Tracker</string>
+
+    <!-- Shown by Android on its own Accessibility settings page for this service. Worth being
+         precise here: this is the text the user sees at the moment they decide. -->
+    <string name="accessibility_service_summary">Reads payment confirmation screens in PhonePe, Google Pay and Paytm</string>
+    <string name="accessibility_service_description">Reads the text of the \"Payment Successful\" screen in PhonePe, Google Pay and Paytm, so a payment is logged with the shop\'s real name instead of a UPI handle.\n\nIt runs only in those three apps — Android does not pass it anything from any other app. It reads text only: it never takes a screenshot, never reads an image, and never taps or types anything on your behalf. Nothing it reads leaves your phone.</string>
 </resources>

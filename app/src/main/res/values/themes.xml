@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.ExpenseTracker" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.ExpenseTracker" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- The pre-Compose window. See window_background in colors.xml. -->
+        <item name="android:windowBackground">@color/window_background</item>
+        <!-- Cream status bar with dark icons, so the system bar reads as part of the page
+             instead of a white strip above it. -->
+        <item name="android:statusBarColor">@color/window_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- Left on the platform default: a light navigation bar needs
+             windowLightNavigationBar to get dark icons, and that is API 27 while this app
+             supports 26 — a cream bar with white icons would be worse than no change. -->
+    </style>
 </resources>

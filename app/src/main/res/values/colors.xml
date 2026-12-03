@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Launcher icon background. Intentionally left white and independent of the app palette:
+         the icon sits on the user's wallpaper, not on the app's cream page. -->
     <color name="launcher_background">#FFFFFF</color>
+
+    <!-- Must track Cream in ui/theme/Theme.kt. This is what the window is painted with before
+         Compose draws its first frame; leaving it at the platform default flashes white on every
+         cold start, which is very visible against a cream app. -->
+    <color name="window_background">#FAF3E9</color>
 </resources>

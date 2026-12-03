@@ -9,6 +9,8 @@ import com.expensetracker.app.data.db.CustomCategoryDao
 import com.expensetracker.app.data.db.CustomCategoryEntity
 import com.expensetracker.app.data.db.TransactionDao
 import com.expensetracker.app.data.db.TransactionEntity
+import com.expensetracker.core.capture.MerchantNameQuality
+import com.expensetracker.core.capture.PaymentScreenCapture
 import com.expensetracker.core.categorize.CategoryEngine
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.ParseConfidence
@@ -16,6 +18,7 @@ import com.expensetracker.core.model.ParsedTransaction
 import com.expensetracker.core.model.TransactionKind
 import com.expensetracker.core.model.TransactionType
 import java.math.BigDecimal
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -235,6 +238,108 @@ class TransactionRepository(
         return saved
     }
 
+    /**
+     * Writes a payment that was read off a UPI app's confirmation screen and that no bank SMS or
+     * app notification ever matched (see
+     * [com.expensetracker.app.capture.screen.ScreenCaptureCoordinator]).
+     *
+     * **Provisional on purpose.** Nothing cross-checked this: the amount and payee come from one
+     * source, there is no account number, no reference number and no balance. So it is written
+     * with [TransactionEntity.needsReview] set and LOW confidence, which puts it in the review
+     * queue for the user to confirm or delete — the alternative being to drop a payment that
+     * really happened, which is worse.
+     *
+     * Idempotent via [TransactionEntity.referenceId]: the reference encodes the app and the exact
+     * moment the screen was read, so re-running the overdue flush after a restart cannot write
+     * the same capture twice.
+     */
+    suspend fun recordScreenCapture(context: Context, capture: PaymentScreenCapture): TransactionEntity {
+        val reference = screenCaptureReference(capture)
+        transactionDao.findByReferenceId(reference)?.let { return it }
+
+        val categorization = categoryEngine.categorize(capture.payee)
+        val occurredAt = Instant.ofEpochMilli(capture.capturedAtMillis)
+            .atZone(ZoneId.systemDefault()).toLocalDateTime()
+
+        val entity = TransactionEntity(
+            amount = capture.amount,
+            type = TransactionType.DEBIT,
+            merchant = capture.payee,
+            category = categorization.category,
+            categoryConfident = categorization.confident,
+            transactionDateTime = occurredAt,
+            availableBalance = null,
+            accountId = null,
+            referenceId = reference,
+            sourceLabel = capture.app.displayName,
+            rawMessage = "Read from the ${capture.app.displayName} payment screen",
+            parseConfidence = ParseConfidence.LOW,
+            // Always true, even when the payee categorized confidently: the *existence* of this
+            // transaction is what needs confirming, not just its sector.
+            needsReview = true,
+            isLargeTransaction = false,
+            kind = TransactionKind.EXPENSE,
+            kindConfident = false,
+        )
+
+        val saved = entity.copy(id = transactionDao.insert(entity))
+        ledgerPostingEngine.post(context, saved)
+        return saved
+    }
+
+    /**
+     * A bank SMS turned up for a payment already written provisionally from a screen capture
+     * (because the SMS came in later than the match window allowed for). The message-sourced row
+     * is the better record in every respect except the payee's name, so the provisional one is
+     * removed — with its ledger posting reversed first so nothing is left behind — and its name
+     * handed to the survivor if it is the more readable of the two.
+     */
+    suspend fun supersedeProvisional(
+        context: Context,
+        provisional: TransactionEntity,
+        keeper: TransactionEntity,
+    ): TransactionEntity {
+        ledgerPostingEngine.reverse(context, provisional)
+        transactionDao.deleteById(provisional.id)
+        return applyBetterMerchantName(context, keeper, provisional.merchant)
+    }
+
+    /**
+     * Replaces a transaction's payee with a more readable one — the shop name a UPI app displayed
+     * in place of the raw VPA a bank SMS carried — and re-categorizes on it.
+     *
+     * Re-categorizing is the whole point. "grofers1paytm@hdfcbank" matches no keyword rule and no
+     * learned rule, so it lands Untagged; "Bangalore Iyengar Bakery" can match, and once the user
+     * tags it, [CategoryEngine] learns *that* name, which the next payment to the same shop will
+     * also arrive under. Learning against the VPA was useless, because the handle changes.
+     *
+     * A transaction the user has already reviewed is left alone apart from the name: their
+     * category decision outranks anything inferred here.
+     */
+    suspend fun applyBetterMerchantName(
+        context: Context,
+        transaction: TransactionEntity,
+        fromScreen: String?,
+    ): TransactionEntity {
+        val better = MerchantNameQuality.preferred(transaction.merchant, fromScreen)
+        if (better == null || better == transaction.merchant) return transaction
+
+        var updated = transaction.copy(merchant = better)
+        if (!transaction.userReviewed && !transaction.categoryConfident) {
+            val categorization = categoryEngine.categorize(better)
+            if (categorization.confident) {
+                updated = updated.copy(category = categorization.category, categoryConfident = true)
+            }
+        }
+        // needsReview is deliberately left as it was. It can be set for reasons that have nothing
+        // to do with the sector — an unparsed amount, an unresolved kind — and this function has
+        // no way to tell which, so clearing it here could quietly drop a transaction out of the
+        // review queue that still needs a decision. A better name and a filled-in sector make
+        // that review quicker; they don't replace it.
+        transactionDao.update(updated)
+        return updated
+    }
+
     /** Sets or clears the user's free-text note on a transaction — available on any transaction,
      * auto-captured or manual, editable anytime. Purely informational: no ledger effect. */
     suspend fun setNote(transaction: TransactionEntity, note: String?) {
@@ -252,6 +357,15 @@ class TransactionRepository(
         val hint = parsed.accountHint ?: return null
         return "${parsed.sourceLabel}-$hint"
     }
+
+    /**
+     * Stable identity for a screen capture: the app it was read from plus the millisecond it was
+     * read at. Used as the transaction's reference id so a provisional row can never be written
+     * twice for the same capture, and so the reconciliation queries can find screen-sourced rows
+     * with a `LIKE 'screen:%'` prefix match.
+     */
+    private fun screenCaptureReference(capture: PaymentScreenCapture): String =
+        "screen:${capture.app.name}:${capture.capturedAtMillis}"
 
     private companion object {
         const val MANUAL_SOURCE = "Manual"

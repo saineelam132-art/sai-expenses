@@ -138,6 +138,55 @@ interface TransactionDao {
         windowEndMillis: Long,
     ): TransactionEntity?
 
+    /**
+     * Screen-capture reconciliation (see
+     * [com.expensetracker.app.capture.screen.ScreenCaptureCoordinator]). Finds a debit of the
+     * same amount captured in a time window, so a payment read off a UPI app's success screen can
+     * be recognised as one the bank's SMS *already* produced a row for, rather than logged twice.
+     *
+     * Filtered on [TransactionEntity.capturedAt] (when the message reached this app) and not on
+     * transactionDateTime: several banks date their SMS to the day only, so the stored
+     * transaction time is often midnight and would never land inside a minutes-wide window.
+     */
+    @Query(
+        """SELECT * FROM transactions
+           WHERE type = 'DEBIT'
+             AND ABS(CAST(amount AS REAL) - :amountValue) < 0.01
+             AND capturedAt BETWEEN :windowStartMillis AND :windowEndMillis
+           ORDER BY capturedAt DESC LIMIT 1""",
+    )
+    suspend fun findRecentDebitByAmount(
+        amountValue: Double,
+        windowStartMillis: Long,
+        windowEndMillis: Long,
+    ): TransactionEntity?
+
+    /**
+     * The other direction: a provisional row that *was* written from a payment screen because no
+     * message arrived in time, matched so it can be removed when the message finally turns up
+     * late. Keyed on the "screen:" reference these rows are always written with.
+     */
+    @Query(
+        """SELECT * FROM transactions
+           WHERE referenceId LIKE 'screen:%'
+             AND ABS(CAST(amount AS REAL) - :amountValue) < 0.01
+             AND capturedAt BETWEEN :windowStartMillis AND :windowEndMillis
+           ORDER BY capturedAt DESC LIMIT 1""",
+    )
+    suspend fun findProvisionalScreenCapture(
+        amountValue: Double,
+        windowStartMillis: Long,
+        windowEndMillis: Long,
+    ): TransactionEntity?
+
+    /** Idempotency guard: every provisional screen capture carries a reference derived from the
+     * app and the moment it was read, so a re-run of the overdue flush can't duplicate it. */
+    @Query("SELECT * FROM transactions WHERE referenceId = :referenceId LIMIT 1")
+    suspend fun findByReferenceId(referenceId: String): TransactionEntity?
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     /** Moves transactions from a ledger account being merged away onto the one that survives. */
     @Query("UPDATE transactions SET linkedLoanId = :newLoanId WHERE linkedLoanId = :oldLoanId")
     suspend fun repointLinkedLoan(oldLoanId: String, newLoanId: String)

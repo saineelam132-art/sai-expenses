@@ -33,13 +33,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expensetracker.app.ui.AppViewModelFactory
+import com.expensetracker.app.ui.onboarding.isPaymentScreenReaderEnabled
 import com.expensetracker.core.model.Category
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.time.YearMonth
 
 @Composable
-fun SettingsScreen(factory: AppViewModelFactory, onOpenSetup: () -> Unit = {}) {
+fun SettingsScreen(
+    factory: AppViewModelFactory,
+    onOpenSetup: () -> Unit = {},
+    onOpenScreenReader: () -> Unit = {},
+) {
     val viewModel: SettingsViewModel = viewModel(factory = factory)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -55,6 +60,26 @@ fun SettingsScreen(factory: AppViewModelFactory, onOpenSetup: () -> Unit = {}) {
         item {
             TextButton(onClick = onOpenSetup) {
                 Text("Cash, loans, assets & friends setup")
+            }
+        }
+
+        item { HorizontalDivider() }
+        item { SectionTitle("Automatic capture") }
+        item {
+            val screenReaderOn = isPaymentScreenReaderEnabled(context)
+            Text(
+                if (screenReaderOn) {
+                    "Payment-screen reading is on. UPI payments are logged with the shop's real " +
+                        "name instead of its UPI handle."
+                } else {
+                    "Payment-screen reading is off. UPI payments are still captured from bank " +
+                        "SMS, but under handles like \"grofers1paytm@hdfcbank\" rather than shop names."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onOpenScreenReader) {
+                Text(if (screenReaderOn) "About payment-screen reading" else "Set up payment-screen reading")
             }
         }
 

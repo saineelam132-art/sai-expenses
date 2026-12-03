@@ -94,7 +94,10 @@ fun DashboardScreen(factory: AppViewModelFactory) {
 private fun SectionCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        // The raised layer (CreamCard), not the recessed one: surfaceVariant is reserved for
+        // things sunk *into* a card — field wells, chart tracks — which only read as recessed if
+        // the card itself is a step lighter than they are.
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(16.dp)) { content() }
     }

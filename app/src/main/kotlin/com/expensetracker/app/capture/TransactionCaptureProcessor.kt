@@ -2,6 +2,7 @@ package com.expensetracker.app.capture
 
 import android.content.Context
 import com.expensetracker.app.ExpenseTrackerApp
+import com.expensetracker.app.capture.screen.ScreenCaptureCoordinator
 import com.expensetracker.app.data.db.AccountEntity
 import com.expensetracker.app.data.db.RecurringBillEntity
 import com.expensetracker.app.data.db.RecurringBillStatus
@@ -17,7 +18,10 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Single entry point both [com.expensetracker.app.capture.sms.SmsReceiver] and
- * [com.expensetracker.app.capture.notification.NotificationCaptureService] funnel into.
+ * [com.expensetracker.app.capture.notification.NotificationCaptureService] funnel into — and the
+ * point where the third capture channel,
+ * [com.expensetracker.app.capture.screen.PaymentScreenAccessibilityService], is reconciled
+ * against them so one payment never becomes two rows.
  * [NonTransactionClassifier] runs first — OTPs, broker balance-disclosure pings, UPI AutoPay
  * mandate lifecycle messages, and declined-payment notices are never transactions at all and
  * must never reach the transaction parsers or land in the review list. Everything else goes
@@ -44,7 +48,22 @@ object TransactionCaptureProcessor {
             val parsed = registry.parse(message, sender) ?: return // not a transaction message at all
             val app = ExpenseTrackerApp.from(context)
             val threshold = app.settingsRepository.largeTransactionThreshold.first()
-            val saved = app.transactionRepository.recordTransaction(context, parsed, threshold)
+
+            // A UPI payment usually showed its own confirmation screen moments before this
+            // message arrived, and that screen named the payee far better than a bank SMS does
+            // ("Bangalore Iyengar Bakery" rather than "grofers1paytm@hdfcbank"). Merging the two
+            // *here* — before the transaction is categorized and stored — is what lets the
+            // categorizer and the merchant-learning store see the readable name. It also consumes
+            // the pending capture, which is how the same payment avoids being logged twice.
+            //
+            // The arrival time is `now`, not the message's own date: several banks date their SMS
+            // to the day only, so parsed.dateTime is frequently midnight and would match nothing.
+            val reconciled = ScreenCaptureCoordinator.mergeIntoParsed(context, parsed, System.currentTimeMillis())
+
+            val saved = app.transactionRepository.recordTransaction(context, reconciled, threshold)
+            // Covers the late-SMS case: the capture had already given up waiting and been written
+            // as a provisional row, which this message now supersedes.
+            ScreenCaptureCoordinator.supersedeProvisionalFor(context, saved)
             TransactionNotifier.notify(context, saved)
             BudgetAlertChecker.checkAfterTransaction(context, saved)
         } catch (c: CancellationException) {

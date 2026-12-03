@@ -21,9 +21,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -35,14 +37,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.expensetracker.app.ExpenseTrackerApp
+import kotlinx.coroutines.launch
 import com.expensetracker.app.ui.balancesheet.BalanceSheetScreen
 import com.expensetracker.app.ui.bills.BillsScreen
 import com.expensetracker.app.ui.dashboard.DashboardScreen
 import com.expensetracker.app.ui.friends.FriendsScreen
+import com.expensetracker.app.ui.onboarding.AccessibilityConsentScreen
 import com.expensetracker.app.ui.onboarding.PermissionsBanner
 import com.expensetracker.app.ui.onboarding.hasNotificationPostPermission
 import com.expensetracker.app.ui.onboarding.hasSmsPermission
 import com.expensetracker.app.ui.onboarding.isNotificationListenerEnabled
+import com.expensetracker.app.ui.onboarding.isPaymentScreenReaderEnabled
 import com.expensetracker.app.ui.settings.SettingsScreen
 import com.expensetracker.app.ui.setup.SetupScreen
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
@@ -58,6 +63,7 @@ private sealed class Destination(val route: String, val label: String) {
 private const val SETUP_ROUTE = "setup"
 private const val FRIENDS_ROUTE = "friends"
 private const val BILLS_ROUTE = "bills"
+private const val SCREEN_READER_ROUTE = "screen_reader_consent"
 
 class MainActivity : ComponentActivity() {
     private val factory by lazy { AppViewModelFactory(ExpenseTrackerApp.from(this)) }
@@ -74,6 +80,7 @@ class MainActivity : ComponentActivity() {
                 var smsGranted by remember { mutableStateOf(hasSmsPermission(this)) }
                 var notifPostGranted by remember { mutableStateOf(hasNotificationPostPermission(this)) }
                 var notifListenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(this)) }
+                var screenReaderEnabled by remember { mutableStateOf(isPaymentScreenReaderEnabled(this)) }
 
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
@@ -82,10 +89,27 @@ class MainActivity : ComponentActivity() {
                             smsGranted = hasSmsPermission(this@MainActivity)
                             notifPostGranted = hasNotificationPostPermission(this@MainActivity)
                             notifListenerEnabled = isNotificationListenerEnabled(this@MainActivity)
+                            screenReaderEnabled = isPaymentScreenReaderEnabled(this@MainActivity)
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                // The accessibility permission gets its own full screen, shown once, before the
+                // user is ever sent to Android's toggle — it is a far more sensitive permission
+                // than the others and Android's own warning for it is alarming and generic.
+                // Sequenced after SMS so first run doesn't open with it; "Not now" is a real
+                // answer and is remembered (see SettingsRepository.screenReaderPromptSeen).
+                val settings = ExpenseTrackerApp.from(this).settingsRepository
+                val promptSeen by settings.screenReaderPromptSeen.collectAsState(initial = true)
+                val scope = rememberCoroutineScope()
+
+                if (smsGranted && !promptSeen && !screenReaderEnabled) {
+                    AccessibilityConsentScreen(
+                        onDone = { scope.launch { settings.setScreenReaderPromptSeen(true) } },
+                    )
+                    return@ExpenseTrackerTheme
                 }
 
                 Column {
@@ -155,7 +179,17 @@ private fun AppScaffold(factory: AppViewModelFactory, initialTransactionId: Long
                 )
             }
             composable(Destination.Settings.route) {
-                SettingsScreen(factory, onOpenSetup = { navController.navigate(SETUP_ROUTE) })
+                SettingsScreen(
+                    factory,
+                    onOpenSetup = { navController.navigate(SETUP_ROUTE) },
+                    onOpenScreenReader = { navController.navigate(SCREEN_READER_ROUTE) },
+                )
+            }
+            composable(SCREEN_READER_ROUTE) {
+                Column {
+                    TextButton(onClick = { navController.popBackStack() }) { Text("← Back") }
+                    AccessibilityConsentScreen(onDone = { navController.popBackStack() })
+                }
             }
             composable(SETUP_ROUTE) {
                 Column {

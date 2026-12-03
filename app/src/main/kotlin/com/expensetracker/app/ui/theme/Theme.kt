@@ -6,40 +6,67 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.expensetracker.core.model.Category
 
-// White / blue / black. Blue is reserved for money figures and primary actions, so it always
-// means "this is the number or the action" rather than decoration.
-val Blue = Color(0xFF2A78D6)
-val BlueDark = Color(0xFF1C5CAB)
-val BlueTint = Color(0xFFE8F1FC)
-val Ink = Color(0xFF0B0B0B)
-val InkMuted = Color(0xFF52514E)
-val Surface = Color(0xFFFFFFFF)
-val SurfaceCard = Color(0xFFF4F6F9)
-val Outline = Color(0xFFD7DCE3)
-val Danger = Color(0xFFE34948)
+// Warm orange on cream. Three layers of cream do the work dividers and shadows used to do:
+// Cream is the page, CreamCard is anything raised onto it, CreamSunk is anything recessed into
+// it (text-field wells, table stripes). Terracotta is reserved for actions and money figures, so
+// orange on screen always means "this is the number, or the thing you can press".
+val Cream = Color(0xFFFAF3E9)
+val CreamCard = Color(0xFFF1E4D0)
+val CreamSunk = Color(0xFFE9D9C0)
+val Terracotta = Color(0xFFB4491B)
+val TerracottaDeep = Color(0xFF8A3512)
+val TerracottaTint = Color(0xFFF7E0D0)
+val Cocoa = Color(0xFF2E2419)
+val CocoaMuted = Color(0xFF6F6054)
+val Hairline = Color(0xFFE2D3BE)
+val Danger = Color(0xFFA3271C)
+val DangerTint = Color(0xFFF8DED8)
 
 /**
- * Deliberately light-only: the palette is specified as white background with black text and blue
- * accents, so it does not follow the system dark setting — an automatic dark flip would invert
- * exactly the contrast this was chosen for.
+ * Deliberately light-only: the palette is specified as a cream page with warm brown text and
+ * orange accents, so it does not follow the system dark setting — an automatic dark flip would
+ * invert exactly the contrast this was chosen for.
+ *
+ * Contrast against the cream page: body text 13.8:1, muted text 5.5:1, Terracotta 4.9:1 — all
+ * clear 4.5:1, so orange is usable for small labels and not just for display figures. White on
+ * a Terracotta button is 5.4:1.
+ *
+ * [surfaceTint] is set equal to [surface] on purpose. Material tints raised surfaces with it by
+ * elevation; leaving it at the default would push a hint of orange into every card. With the two
+ * equal, a card is flat CreamCard against a Cream page, which is the layering this palette
+ * asks for — contrast, not shadow.
  */
 private val LightColors = lightColorScheme(
-    primary = Blue,
+    primary = Terracotta,
     onPrimary = Color.White,
-    primaryContainer = BlueTint,
-    onPrimaryContainer = BlueDark,
-    secondary = BlueDark,
+    primaryContainer = TerracottaTint,
+    onPrimaryContainer = TerracottaDeep,
+    inversePrimary = TerracottaTint,
+    secondary = TerracottaDeep,
     onSecondary = Color.White,
-    background = Surface,
-    onBackground = Ink,
-    surface = Surface,
-    onSurface = Ink,
-    surfaceVariant = SurfaceCard,
-    onSurfaceVariant = InkMuted,
-    outline = Outline,
-    outlineVariant = Outline,
+    // The selected-tab / selected-nav-item pill.
+    secondaryContainer = TerracottaTint,
+    onSecondaryContainer = TerracottaDeep,
+    tertiary = CocoaMuted,
+    onTertiary = Color.White,
+    tertiaryContainer = CreamSunk,
+    onTertiaryContainer = Cocoa,
+    background = Cream,
+    onBackground = Cocoa,
+    surface = CreamCard,
+    onSurface = Cocoa,
+    surfaceTint = CreamCard,
+    surfaceVariant = CreamSunk,
+    onSurfaceVariant = CocoaMuted,
+    inverseSurface = Cocoa,
+    inverseOnSurface = Cream,
+    outline = Hairline,
+    outlineVariant = Hairline,
+    scrim = Color(0x992E2419),
     error = Danger,
     onError = Color.White,
+    errorContainer = DangerTint,
+    onErrorContainer = Danger,
 )
 
 @Composable
@@ -52,44 +79,67 @@ fun ExpenseTrackerTheme(content: @Composable () -> Unit) {
  * bar chart, summary rows). Colors are assigned by sector identity, never by rank or by position
  * in a filtered list — a month where Groceries outspends Food must not repaint either of them.
  *
- * The twelve hues are a validated categorical set: every adjacent pair clears both the
- * colorblind-separation and normal-vision floors on a white surface. Three of them fall under
- * 3:1 contrast against white, which is why every chart that uses them also carries a labeled
- * legend with figures — identity is never carried by color alone.
+ * Re-stepped for the cream surface rather than carried over from the white one: on cream the pale
+ * hues the old set used (a #EDA100 yellow, a #7AB8F5 light blue) dropped to 1.7:1 and stopped
+ * reading as marks at all. Every hue here was validated against the CreamCard surface these
+ * charts are drawn on, not against white.
+ *
+ * What the numbers are, measured rather than eyeballed (OKLab ΔE×100, Machado-Oliveira-Fernandes
+ * CVD simulation at full severity):
+ *  - In [slots] order, the worst neighbouring pair is ΔE 13.1 under protanopia/deuteranopia and
+ *    17.7 under normal vision — comfortably past the ΔE 8 target. That order is what a stacked
+ *    bar or a legend runs through, which is why the list is kept in it.
+ *  - Across *every* pair, not just neighbours, the worst is ΔE 8.3. Twelve distinct hues cannot
+ *    clear ΔE 15 on all 66 pairs — that is a property of twelve, not of these twelve — so the
+ *    charts never carry identity by color alone: the donut folds its tail into "Other" and every
+ *    chart ships a labeled legend with figures beside each swatch.
+ *  - Two hues (Amber at 2.3:1, SteelBlue at 3.0:1) sit under the 3:1 surface-contrast line. Same
+ *    relief: they are always labeled, never left for the eye to pick out.
  */
 object SectorColors {
 
-    /** Untagged/unknown spending, and the "Other" bucket charts fold their long tail into. */
-    val Untagged = Color(0xFF8A8A8A)
+    // Each sector keeps the hue family it had before the theme swap, darkened to hold up against
+    // cream — so the pie chart still reads as "blue is food, orange is groceries" to anyone who
+    // has been using the app, rather than reshuffling every sector's color along with the theme.
+    private val Blue = Color(0xFF2A6FD6)
+    private val Orange = Color(0xFFD9541F)
+    private val Aqua = Color(0xFF0E8F62)
+    private val Amber = Color(0xFFCF8A00)
+    private val Magenta = Color(0xFFC9437D)
+    private val Green = Color(0xFF2F7A1E)
+    private val Violet = Color(0xFF4A3AA7)
+    private val Crimson = Color(0xFFA62A3A)
+    private val SteelBlue = Color(0xFF5E86C4)
+    private val Brown = Color(0xFF8A4A22)
+    private val Cyan = Color(0xFF1A6E99)
+    private val Purple = Color(0xFF8E5BC0)
 
+    /** Untagged/unknown spending, and the "Other" bucket charts fold their long tail into. A warm
+     * gray so it recedes against cream instead of reading as its own cool-gray sector. */
+    val Untagged = Color(0xFF8C7F72)
+
+    /**
+     * The twelve hues in validated neighbour order. Deliberately not the same order as
+     * [byCategory]: this is the sequence anything that walks the palette should follow, while a
+     * sector's own color is looked up by identity below.
+     */
     private val slots = listOf(
-        Color(0xFF2A78D6), // blue
-        Color(0xFFEB6834), // orange
-        Color(0xFF1BAF7A), // aqua
-        Color(0xFFEDA100), // yellow
-        Color(0xFFE87BA4), // magenta
-        Color(0xFF008300), // green
-        Color(0xFF4A3AA7), // violet
-        Color(0xFFE34948), // red
-        Color(0xFF7AB8F5), // light blue
-        Color(0xFFA4572A), // brown
-        Color(0xFF00897B), // teal
-        Color(0xFFB07CD6), // purple
+        Aqua, Blue, Orange, Cyan, Crimson, Purple, Amber, Magenta, Brown, Violet, Green, SteelBlue,
     )
 
     private val byCategory = mapOf(
-        Category.FOOD_DINING to slots[0],
-        Category.GROCERIES to slots[1],
-        Category.TRAVEL_TRANSPORT to slots[2],
-        Category.BILLS_UTILITIES to slots[3],
-        Category.CLOTHES_SHOPPING to slots[4],
-        Category.ENTERTAINMENT to slots[5],
-        Category.SUBSCRIPTIONS to slots[6],
-        Category.HEALTH to slots[7],
-        Category.RENT to slots[8],
-        Category.EDUCATION to slots[9],
-        Category.INVESTMENTS to slots[10],
-        Category.MISCELLANEOUS to slots[11],
+        Category.FOOD_DINING to Blue,
+        Category.GROCERIES to Orange,
+        Category.TRAVEL_TRANSPORT to Aqua,
+        Category.BILLS_UTILITIES to Amber,
+        Category.CLOTHES_SHOPPING to Magenta,
+        Category.ENTERTAINMENT to Green,
+        Category.SUBSCRIPTIONS to Violet,
+        Category.HEALTH to Crimson,
+        Category.RENT to SteelBlue,
+        Category.EDUCATION to Brown,
+        Category.INVESTMENTS to Cyan,
+        Category.MISCELLANEOUS to Purple,
     )
 
     fun forCategory(category: Category): Color = byCategory[category] ?: Untagged
