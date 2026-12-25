@@ -4,67 +4,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.YearMonth
 
-/** How a debt's unpaid interest behaves. Mirrors the app's InterestCompounding without this
- * module having to depend on it. */
-enum class Accrual {
-    /** Interest is charged on the principal only. Unpaid interest sits as arrears and does not
-     * itself earn interest. */
-    SIMPLE,
-
-    /** Unpaid interest joins the principal and earns interest from then on. */
-    COMPOUNDING,
-}
-
-/**
- * One debt as the planner sees it.
- *
- * [annualRatePercent] is this debt's **own** rate, carried through from however it was entered.
- * Nothing here assumes debts share a rate: the whole point of ordering them is that they differ,
- * and where two genuinely match, [DebtPlanner] breaks the tie on balance rather than on list
- * order.
- */
-data class PlannedDebt(
-    val id: String,
-    val name: String,
-    val holder: String,
-    val principal: BigDecimal,
-    /** Annual percentage. A rate quoted as 1.5 rupees per 100 per month is 18.0 here. */
-    val annualRatePercent: Double,
-    /**
-     * Interest already run up and not yet paid, owed on top of [principal].
-     *
-     * On a simple-interest loan this is a real debt that has to be cleared before the loan is
-     * gone, and leaving it out would produce a payoff date earlier than anything that can
-     * actually happen. It does not itself earn interest — that is what makes it arrears rather
-     * than principal — so it is tracked separately and paid off before principal.
-     */
-    val openArrears: BigDecimal = BigDecimal.ZERO,
-    /**
-     * A fixed instalment that must be paid every month regardless of which debt is being
-     * targeted. Null for an informal loan with no schedule, where the monthly obligation is
-     * simply that month's interest — which is how a "rupees per hundred per month" loan actually
-     * works, and what [DebtPlanner] falls back to.
-     */
-    val minimumPayment: BigDecimal? = null,
-    val accrual: Accrual = Accrual.SIMPLE,
-) {
-    val monthlyRate: BigDecimal
-        get() = BigDecimal.valueOf(annualRatePercent / 1200.0)
-
-    /** What this debt costs per month at its current size. */
-    val monthlyInterest: BigDecimal
-        get() = (principal * monthlyRate).setScale(2, RoundingMode.HALF_UP)
-}
-
-enum class PayoffStrategy {
-    /** Highest interest rate first. */
-    AVALANCHE,
-
-    /** Smallest balance first. */
-    SNOWBALL,
-}
-
-/** One month of the simulated plan — a row of the table the user reads. */
+/** One month of a simulated plan — a row of the table the user reads. */
 data class PlanMonth(
     /** 1-based, counting from the plan's first month. */
     val index: Int,
@@ -73,10 +13,27 @@ data class PlanMonth(
     val income: BigDecimal,
     val surplus: BigDecimal,
     val interestCharged: BigDecimal,
-    /** The debt everything above the minimums went to this month, if any. */
+    /** Interest actually handed over this month, which is less than [interestCharged] in a month
+     * the surplus could not cover. */
+    val interestPaid: BigDecimal,
+    /** Instalments and interest that had to be paid this month regardless of the target. */
+    val requiredPayments: BigDecimal,
+    /**
+     * Surplus left once everything required was paid. Negative means the month did not cover its
+     * obligations. This is the cash-stress measure: a plan can be cheap and still leave no room
+     * to breathe in a bad month.
+     */
+    val cashLeftAfterRequired: BigDecimal,
+    /** The debt everything above the minimums went to, if any. */
     val targetDebtId: String?,
     val targetDebtName: String?,
+    /** What actually came off the target, after any charge for paying early. */
     val extraToTarget: BigDecimal,
+    /** Taken by the lender for the privilege of paying early. Money spent, not debt cleared. */
+    val prepaymentCharged: BigDecimal,
+    /** Late fees that landed this month, and on how many debts. */
+    val penaltyCharged: BigDecimal,
+    val penaltyDebtCount: Int,
     /** Remaining balance of every debt still owed at the end of this month. */
     val balances: Map<String, BigDecimal>,
     /** False when the surplus could not cover the month's interest, so the debt grew. */
@@ -87,14 +44,16 @@ data class PlanMonth(
 data class DebtCleared(
     val id: String,
     val name: String,
-    val holder: String,
+    val owner: DebtOwner,
     val monthIndex: Int,
     val month: YearMonth,
     val interestPaid: BigDecimal,
 )
 
-/** How one phase of the income plan fares against the interest bill, checked against the
- * simulation rather than estimated. */
+/**
+ * How one phase of the income plan fares against the interest bill, read off the simulation
+ * rather than estimated.
+ */
 data class PhaseFeasibility(
     val label: String,
     val startMonth: YearMonth,
@@ -121,54 +80,56 @@ data class PayoffPlan(
     val debtFreeMonth: YearMonth?,
     val monthsToDebtFree: Int?,
     val totalInterestPaid: BigDecimal,
+    val totalPrepaymentCharges: BigDecimal,
+    val totalPenaltiesCharged: BigDecimal,
+    val interestByOwner: Map<DebtOwner, BigDecimal>,
+    val interestByDebt: Map<String, BigDecimal>,
+    /** How many months any debt incurred a late fee. */
+    val penaltyMonths: Int,
+    /** The tightest month: the least left over after everything required was paid. */
+    val worstMonthCashLeft: BigDecimal,
 ) {
     val firstTarget: DebtCleared? get() = cleared.minByOrNull { it.monthIndex }
-}
 
-data class DebtPlanComparison(
-    val recommended: PayoffPlan,
-    val alternative: PayoffPlan,
-    val phases: List<PhaseFeasibility>,
-    val totalOwed: BigDecimal,
-    val monthlyInterestNow: BigDecimal,
-    /** Debt id to lender name, so a month-by-month table can label a balance belonging to a debt
-     * that never clears and so never appears in [PayoffPlan.cleared]. */
-    val debtNames: Map<String, String> = emptyMap(),
-) {
-    /** Phases where the surplus cannot keep up with the interest. A payoff date covering these
-     * months is not worth showing. */
-    val unaffordablePhases: List<PhaseFeasibility> get() = phases.filterNot { it.coversInterest }
-
-    val isFullyAffordable: Boolean get() = unaffordablePhases.isEmpty()
-
-    val interestSaved: BigDecimal
-        get() = (alternative.totalInterestPaid - recommended.totalInterestPaid)
+    /** Everything this plan costs: interest plus what the lenders took in charges and fees. */
+    val totalCost: BigDecimal
+        get() = (totalInterestPaid + totalPrepaymentCharges + totalPenaltiesCharged)
             .setScale(2, RoundingMode.HALF_UP)
 
-    val monthsSaved: Int?
-        get() {
-            val a = alternative.monthsToDebtFree ?: return null
-            val r = recommended.monthsToDebtFree ?: return null
-            return a - r
-        }
+    val clearsEverything: Boolean get() = debtFreeMonth != null
+
+    /**
+     * What this plan had cost by the end of month [months].
+     *
+     * Needed to compare against the do-nothing baseline fairly. The baseline never finishes, so
+     * its lifetime total is whatever the horizon happens to be — comparing a three-year plan
+     * against fifty years of paying interest produces a saving figure that is true only in the
+     * most useless sense.
+     */
+    fun costThrough(months: Int): BigDecimal =
+        this.months.take(months)
+            .fold(BigDecimal.ZERO) { sum, m -> sum + m.interestPaid + m.prepaymentCharged + m.penaltyCharged }
+            .setScale(2, RoundingMode.HALF_UP)
 }
 
 /**
- * Works out which debt to clear first, and when the whole thing is over, against an income that
- * changes over time.
+ * Runs one ordering of the debts, month by month, against an income that changes over time.
  *
  * ### Each month
  *  1. Every debt accrues one month of interest at **its own** rate.
  *  2. Every debt is paid its minimum: an explicit instalment where one exists, otherwise that
- *     month's interest. Skipping this on the debts not being targeted would quietly let them grow
- *     while the plan showed a payoff date that could never happen.
- *  3. Whatever is left of that month's surplus goes entirely to one debt — the target, chosen by
- *     [PayoffStrategy]. When it clears, its minimum stops and that money rolls into the next,
- *     which is why later debts fall far faster than the first.
+ *     month's interest. Skipping this on the debts not being targeted would quietly let them
+ *     grow while the plan showed a payoff date that could never happen.
+ *  3. A debt whose minimum was not met in full is charged its late fee, where it has one.
+ *  4. Whatever is left of the surplus goes to one debt — the target, chosen by the
+ *     [PayoffStrategy]. Where that lender charges for paying early, part of the money is taken
+ *     as a charge and never touches the balance.
+ *  5. A cleared debt stops costing its minimum, which rolls into the next target. That is why
+ *     later debts fall far faster than the first.
  *
  * The surplus comes from [IncomePlan] and is read **per month**, so a plan spanning a change of
- * income — an internship ending, a raise landing — changes pace at exactly the month it happens
- * instead of averaging across it.
+ * income — a stipend ending, a salary landing — changes pace at exactly the month it happens
+ * instead of averaging across it. A [WhatIf] layers a scenario on top without altering the plan.
  *
  * Where the surplus cannot cover step 2, the shortfall goes unpaid: it capitalises for a
  * [Accrual.COMPOUNDING] debt and sits as arrears for a [Accrual.SIMPLE] one. Those months are
@@ -182,74 +143,43 @@ object DebtPlanner {
      * short enough that an impossible one terminates. */
     const val HORIZON_MONTHS = 600
 
-    /**
-     * Runs both strategies and recommends one **by lowest total interest**, which is the only
-     * criterion that is not a matter of taste. An exact tie goes to whichever finishes sooner,
-     * and a tie there to avalanche.
-     */
-    fun compare(
-        debts: List<PlannedDebt>,
-        income: IncomePlan,
-        startMonth: YearMonth,
-        horizonMonths: Int = HORIZON_MONTHS,
-    ): DebtPlanComparison {
-        val avalanche = simulate(debts, income, startMonth, PayoffStrategy.AVALANCHE, horizonMonths)
-        val snowball = simulate(debts, income, startMonth, PayoffStrategy.SNOWBALL, horizonMonths)
-
-        val avalancheWins = when {
-            avalanche.totalInterestPaid < snowball.totalInterestPaid -> true
-            avalanche.totalInterestPaid > snowball.totalInterestPaid -> false
-            else -> (avalanche.monthsToDebtFree ?: Int.MAX_VALUE) <= (snowball.monthsToDebtFree ?: Int.MAX_VALUE)
-        }
-        val recommended = if (avalancheWins) avalanche else snowball
-        val alternative = if (avalancheWins) snowball else avalanche
-
-        return DebtPlanComparison(
-            recommended = recommended,
-            alternative = alternative,
-            phases = phaseFeasibility(recommended, income),
-            totalOwed = debts.fold(BigDecimal.ZERO) { sum, d -> sum + d.principal + d.openArrears }
-                .setScale(2, RoundingMode.HALF_UP),
-            monthlyInterestNow = debts.fold(BigDecimal.ZERO) { sum, d -> sum + d.monthlyInterest }
-                .setScale(2, RoundingMode.HALF_UP),
-            debtNames = debts.associate { it.id to it.name },
-        )
-    }
-
-    /**
-     * Whether each income phase can keep up, read off the simulation rather than estimated. A
-     * phase is affordable only if its surplus covered the interest in every month of it that the
-     * plan actually ran through.
-     */
-    private fun phaseFeasibility(plan: PayoffPlan, income: IncomePlan): List<PhaseFeasibility> =
-        income.phases.map { phase ->
-            val monthsInPhase = plan.months.filter { phase.covers(it.month) }
-            PhaseFeasibility(
-                label = phase.label,
-                startMonth = phase.startMonth,
-                endMonth = phase.endMonth,
-                surplus = income.surplusFor(phase.startMonth),
-                worstMonthlyInterest = monthsInPhase.maxOfOrNull { it.interestCharged } ?: BigDecimal.ZERO,
-                // A phase the plan never reaches (every debt already gone) is trivially fine.
-                coversInterest = monthsInPhase.all { it.coveredInterest },
-            )
-        }
+    /** Label used for a month no income phase covers. */
+    const val NO_PHASE = "No income entered"
 
     fun simulate(
         debts: List<PlannedDebt>,
         income: IncomePlan,
         startMonth: YearMonth,
         strategy: PayoffStrategy,
+        weights: PlanWeights = PlanWeights.DEFAULT,
+        whatIf: WhatIf = WhatIf.NONE,
         horizonMonths: Int = HORIZON_MONTHS,
     ): PayoffPlan {
-        val live = debts.filter { it.principal + it.openArrears > BigDecimal.ZERO }.map { Running(it) }
+        val live = debts.filter { it.totalOwed > BigDecimal.ZERO }.map { Running(it) }
         if (live.isEmpty()) {
-            return PayoffPlan(strategy, emptyList(), emptyList(), startMonth, 0, BigDecimal.ZERO)
+            return PayoffPlan(
+                strategy = strategy,
+                months = emptyList(),
+                cleared = emptyList(),
+                debtFreeMonth = startMonth,
+                monthsToDebtFree = 0,
+                totalInterestPaid = BigDecimal.ZERO,
+                totalPrepaymentCharges = BigDecimal.ZERO,
+                totalPenaltiesCharged = BigDecimal.ZERO,
+                interestByOwner = emptyMap(),
+                interestByDebt = emptyMap(),
+                penaltyMonths = 0,
+                worstMonthCashLeft = BigDecimal.ZERO,
+            )
         }
 
         val rows = mutableListOf<PlanMonth>()
         val cleared = mutableListOf<DebtCleared>()
         var totalInterest = BigDecimal.ZERO
+        var totalCharges = BigDecimal.ZERO
+        var totalPenalties = BigDecimal.ZERO
+        var penaltyMonths = 0
+        var worstCashLeft: BigDecimal? = null
 
         for (index in 1..horizonMonths) {
             val month = startMonth.plusMonths((index - 1).toLong())
@@ -264,20 +194,26 @@ object DebtPlanner {
                 interestThisMonth += interest
             }
 
-            val surplus = income.surplusFor(month)
+            val surplus = whatIf.surplusFor(income, month, startMonth)
             var available = surplus.max(BigDecimal.ZERO)
 
-            // 2. Minimums on everything. An explicit instalment where there is one, otherwise
-            //    this month's interest, which is the real obligation on an informal loan.
+            // 2. Minimums on everything, and 3. the late fee where one was missed.
             var interestCovered = true
+            var interestPaidThisMonth = BigDecimal.ZERO
+            var requiredThisMonth = BigDecimal.ZERO
+            var penaltyThisMonth = BigDecimal.ZERO
+            var penaltyDebts = 0
             outstanding.forEach { d ->
-                val due = d.source.minimumPayment ?: d.accruedThisMonth
-                val paid = due.min(available).min(d.principal + d.arrears + d.accruedThisMonth)
+                val due = (d.source.minimumPayment ?: d.accruedThisMonth)
+                    .min(d.principal + d.arrears + d.accruedThisMonth)
+                requiredThisMonth += due
+                val paid = due.min(available)
                 available -= paid
 
                 // A payment covers this month's interest before it touches anything older.
                 val toInterest = d.accruedThisMonth.min(paid)
                 d.interestPaid += toInterest
+                interestPaidThisMonth += toInterest
                 totalInterest += toInterest
                 var rest = paid - toInterest
 
@@ -294,34 +230,60 @@ object DebtPlanner {
                         Accrual.SIMPLE -> d.arrears += unpaidInterest
                     }
                 }
-            }
 
-            // 3. Everything left attacks one debt.
+                if (paid < due && d.source.latePenaltyAmount > BigDecimal.ZERO) {
+                    // The fee is owed whether or not there was money for it, so it joins the
+                    // arrears rather than being quietly skipped.
+                    d.arrears += d.source.latePenaltyAmount
+                    penaltyThisMonth += d.source.latePenaltyAmount
+                    totalPenalties += d.source.latePenaltyAmount
+                    penaltyDebts++
+                }
+            }
+            if (penaltyDebts > 0) penaltyMonths++
+
+            val cashLeft = (surplus - requiredThisMonth).setScale(2, RoundingMode.HALF_UP)
+            worstCashLeft = worstCashLeft?.min(cashLeft) ?: cashLeft
+
+            // 4. Everything left attacks one debt — unless this is the do-nothing baseline.
             var extraToTarget = BigDecimal.ZERO
+            var chargeThisMonth = BigDecimal.ZERO
             var targetId: String? = null
             var targetName: String? = null
-            if (available > BigDecimal.ZERO) {
-                val target = pickTarget(outstanding.filterNot { it.isSettledNow }, strategy)
+            if (!strategy.isBaseline && available > BigDecimal.ZERO) {
+                val candidates = outstanding.filterNot { it.isSettledNow }
+                val target = pickTarget(candidates, strategy, weights, month)
                 if (target != null) {
                     targetId = target.source.id
                     targetName = target.source.name
-                    val toArrears = target.arrears.min(available)
+
+                    // The lender's cut comes off what is sent, so paying X of debt costs
+                    // X * (1 + p). Work backwards from the money in hand.
+                    val chargeRate = BigDecimal.valueOf(target.source.prepaymentChargePercent / 100.0)
+                    val divisor = BigDecimal.ONE + chargeRate
+                    val owed = target.principal.max(BigDecimal.ZERO) + target.arrears
+                    val payable = (available.divide(divisor, 2, RoundingMode.DOWN)).min(owed)
+
+                    val toArrears = target.arrears.min(payable)
                     target.arrears -= toArrears
-                    available -= toArrears
-                    val toPrincipal = target.principal.max(BigDecimal.ZERO).min(available)
+                    val toPrincipal = (payable - toArrears).min(target.principal.max(BigDecimal.ZERO))
                     target.principal -= toPrincipal
-                    available -= toPrincipal
+
                     extraToTarget = (toArrears + toPrincipal).setScale(2, RoundingMode.HALF_UP)
+                    chargeThisMonth = (extraToTarget * chargeRate).setScale(2, RoundingMode.HALF_UP)
+                    totalCharges += chargeThisMonth
+                    available -= (extraToTarget + chargeThisMonth)
                 }
             }
 
+            // 5. Anything that just finished stops costing its minimum from next month.
             outstanding.forEach { d ->
                 if (!d.isCleared && d.isSettledNow) {
                     d.isCleared = true
                     cleared += DebtCleared(
                         id = d.source.id,
                         name = d.source.name,
-                        holder = d.source.holder,
+                        owner = d.source.owner,
                         monthIndex = index,
                         month = month,
                         interestPaid = d.interestPaid.setScale(2, RoundingMode.HALF_UP),
@@ -336,9 +298,15 @@ object DebtPlanner {
                 income = income.incomeFor(month),
                 surplus = surplus,
                 interestCharged = interestThisMonth.setScale(2, RoundingMode.HALF_UP),
+                interestPaid = interestPaidThisMonth.setScale(2, RoundingMode.HALF_UP),
+                requiredPayments = requiredThisMonth.setScale(2, RoundingMode.HALF_UP),
+                cashLeftAfterRequired = cashLeft,
                 targetDebtId = targetId,
                 targetDebtName = targetName,
                 extraToTarget = extraToTarget,
+                prepaymentCharged = chargeThisMonth,
+                penaltyCharged = penaltyThisMonth.setScale(2, RoundingMode.HALF_UP),
+                penaltyDebtCount = penaltyDebts,
                 balances = live.filterNot { it.isCleared }
                     .associate { it.source.id to (it.principal + it.arrears).setScale(2, RoundingMode.HALF_UP) },
                 coveredInterest = interestCovered,
@@ -354,27 +322,87 @@ object DebtPlanner {
             debtFreeMonth = if (allGone) cleared.maxByOrNull { it.monthIndex }?.month else null,
             monthsToDebtFree = if (allGone) lastIndex else null,
             totalInterestPaid = totalInterest.setScale(2, RoundingMode.HALF_UP),
+            totalPrepaymentCharges = totalCharges.setScale(2, RoundingMode.HALF_UP),
+            totalPenaltiesCharged = totalPenalties.setScale(2, RoundingMode.HALF_UP),
+            interestByOwner = live
+                .groupBy { it.source.owner }
+                .mapValues { (_, group) ->
+                    group.fold(BigDecimal.ZERO) { sum, d -> sum + d.interestPaid }
+                        .setScale(2, RoundingMode.HALF_UP)
+                },
+            interestByDebt = live.associate {
+                it.source.id to it.interestPaid.setScale(2, RoundingMode.HALF_UP)
+            },
+            penaltyMonths = penaltyMonths,
+            worstMonthCashLeft = (worstCashLeft ?: BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP),
         )
     }
 
-    /** Label used for a month no income phase covers. */
-    const val NO_PHASE = "No income entered"
+    /** Whether each income phase can keep up, read off the simulation rather than estimated. */
+    fun phaseFeasibility(plan: PayoffPlan, income: IncomePlan): List<PhaseFeasibility> =
+        income.phases.map { phase ->
+            val monthsInPhase = plan.months.filter { phase.covers(it.month) }
+            PhaseFeasibility(
+                label = phase.label,
+                startMonth = phase.startMonth,
+                endMonth = phase.endMonth,
+                surplus = monthsInPhase.firstOrNull()?.surplus ?: income.surplusFor(phase.startMonth),
+                worstMonthlyInterest = monthsInPhase.maxOfOrNull { it.interestCharged } ?: BigDecimal.ZERO,
+                // A phase the plan never reaches (every debt already gone) is trivially fine.
+                coversInterest = monthsInPhase.all { it.coveredInterest },
+            )
+        }
 
     /**
      * The debt this month's spare money goes to.
      *
-     * Each strategy's tie-break is the other strategy's rule, which is what the spec asks for and
-     * is also the only sensible answer: when two debts carry exactly the same rate, nothing about
-     * the rate distinguishes them, so the smaller balance wins because clearing it outright stops
-     * its interest and frees its minimum for the next one.
+     * Each rule breaks its ties on the next most sensible rule rather than on list order, so the
+     * answer does not depend on the order debts happen to have been entered in.
      */
-    private fun pickTarget(outstanding: List<Running>, strategy: PayoffStrategy): Running? = when (strategy) {
-        PayoffStrategy.AVALANCHE -> outstanding.minWithOrNull(
-            compareByDescending<Running> { it.source.annualRatePercent }.thenBy { it.principal + it.arrears },
+    private fun pickTarget(
+        outstanding: List<Running>,
+        strategy: PayoffStrategy,
+        weights: PlanWeights,
+        month: YearMonth,
+    ): Running? = when (strategy) {
+        PayoffStrategy.MINIMUMS_ONLY -> null
+
+        PayoffStrategy.HIGHEST_RATE -> outstanding.minWithOrNull(
+            compareByDescending<Running> { it.source.annualRatePercent }.thenBy { it.balance },
         )
-        PayoffStrategy.SNOWBALL -> outstanding.minWithOrNull(
-            compareBy<Running> { it.principal + it.arrears }.thenByDescending { it.source.annualRatePercent },
+
+        PayoffStrategy.SMALLEST_BALANCE -> outstanding.minWithOrNull(
+            compareBy<Running> { it.balance }.thenByDescending { it.source.annualRatePercent },
         )
+
+        // A debt with no due date sorts last: having no deadline is itself a reason to wait.
+        PayoffStrategy.EARLIEST_DUE -> outstanding.minWithOrNull(
+            compareBy<Running> { it.source.dueMonth ?: YearMonth.of(9999, 12) }
+                .thenByDescending { it.source.annualRatePercent },
+        )
+
+        PayoffStrategy.HIGHEST_INTEREST_RATIO -> outstanding.minWithOrNull(
+            compareByDescending<Running> { it.source.accruedRatio }
+                .thenByDescending { it.source.annualRatePercent },
+        )
+
+        // Monthly payment released per rupee still owed. Clearing a small debt with a large
+        // instalment frees the most breathing room the soonest.
+        PayoffStrategy.FREES_MOST_CASH -> outstanding.minWithOrNull(
+            compareByDescending<Running> { it.cashFreedPerRupee() }
+                .thenBy { it.balance },
+        )
+
+        PayoffStrategy.PENALTY_RISK -> outstanding.minWithOrNull(
+            compareByDescending<Running> { it.source.carriesPenaltyRisk }
+                .thenByDescending { it.source.latePenaltyAmount }
+                .thenBy { it.source.dueMonth ?: YearMonth.of(9999, 12) },
+        )
+
+        PayoffStrategy.WEIGHTED -> {
+            val peers = outstanding.map { it.source to it.balance }
+            outstanding.maxByOrNull { WeightedScore.score(it.source, it.balance, peers, weights, month) }
+        }
     }
 
     private class Running(val source: PlannedDebt) {
@@ -384,7 +412,17 @@ object DebtPlanner {
         var accruedThisMonth: BigDecimal = BigDecimal.ZERO
         var isCleared: Boolean = false
 
+        val balance: BigDecimal get() = principal.max(BigDecimal.ZERO) + arrears
+
         val isSettledNow: Boolean
             get() = principal <= BigDecimal.ZERO && arrears <= BigDecimal.ZERO
+
+        /** Monthly payment released by clearing this, per rupee it takes to clear it. */
+        fun cashFreedPerRupee(): Double {
+            val owed = balance.toDouble()
+            if (owed <= 0.0) return Double.MAX_VALUE
+            val monthly = (source.minimumPayment ?: accruedThisMonth).toDouble()
+            return monthly / owed
+        }
     }
 }

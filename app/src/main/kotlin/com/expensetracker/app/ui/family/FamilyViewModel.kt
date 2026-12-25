@@ -3,9 +3,9 @@ package com.expensetracker.app.ui.family
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.ExpenseTrackerApp
+import com.expensetracker.app.data.db.DebtFlexibility
 import com.expensetracker.app.data.db.DebtHolder
 import com.expensetracker.app.data.db.DebtValuation
-import com.expensetracker.app.data.db.DebtFlexibility
 import com.expensetracker.app.data.db.FamilyDebtEntity
 import com.expensetracker.app.data.db.IncomePhaseEntity
 import com.expensetracker.app.data.db.IncomePlanSettingsEntity
@@ -14,15 +14,24 @@ import com.expensetracker.app.data.db.InterestRateMode
 import com.expensetracker.app.data.db.LenderType
 import com.expensetracker.app.data.db.SisterExpenseEntity
 import com.expensetracker.app.data.db.TransactionEntity
+import com.expensetracker.app.data.db.annualRatePercent
 import com.expensetracker.app.data.db.evaluateAsOf
+import com.expensetracker.app.data.db.resolvedDueDate
 import com.expensetracker.app.diagnostics.CrashLog
 import com.expensetracker.core.debt.Accrual
+import com.expensetracker.core.debt.DebtOwner
+import com.expensetracker.core.debt.DebtPlanComparer
 import com.expensetracker.core.debt.DebtPlanComparison
-import com.expensetracker.core.debt.DebtPlanner
+import com.expensetracker.core.debt.Flexibility
 import com.expensetracker.core.debt.IncomePhase
 import com.expensetracker.core.debt.IncomePlan
+import com.expensetracker.core.debt.LenderKind
+import com.expensetracker.core.debt.PlanWeights
 import com.expensetracker.core.debt.PlannedDebt
+import com.expensetracker.core.debt.RatioThresholds
+import com.expensetracker.core.debt.WhatIf
 import com.expensetracker.core.model.TransactionKind
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -45,18 +54,8 @@ data class HolderDebtSummary(
     val totalPrincipal: BigDecimal,
     val totalAccruedInterest: BigDecimal,
     val totalPayableNow: BigDecimal,
-)
-
-/**
- * The payoff plan, built from the debts and from the income the user entered.
- *
- * Null while there is nothing to plan: no debts, or no income phases yet. The second case is not
- * an error — it is the app not having been told something only the user knows — so the Family tab
- * asks for it instead of estimating.
- */
-data class DebtPlanState(
-    val comparison: DebtPlanComparison,
-    val planStartMonth: YearMonth,
+    /** What the chosen plan asks for each month across this person's debts, at today's balances. */
+    val monthlyPayment: BigDecimal,
 )
 
 /**
@@ -85,10 +84,14 @@ data class ActualVsPlanned(
 }
 
 data class FamilyUiState(
-    val plan: DebtPlanState? = null,
+    val comparison: DebtPlanComparison? = null,
+    val planStartMonth: YearMonth = YearMonth.now(),
     /** True when there are debts to plan but no income has been entered yet. */
     val needsIncomePlan: Boolean = false,
     val actualVsPlanned: ActualVsPlanned? = null,
+    val weights: PlanWeights = PlanWeights.DEFAULT,
+    val thresholds: RatioThresholds = RatioThresholds(),
+    val whatIf: WhatIf = WhatIf.NONE,
     val holderSummaries: List<HolderDebtSummary> = emptyList(),
     val combinedFamilyPayable: BigDecimal = BigDecimal.ZERO,
     val sisterExpenses: List<SisterExpenseEntity> = emptyList(),
@@ -96,12 +99,7 @@ data class FamilyUiState(
     val sisterAllTimeTotal: BigDecimal = BigDecimal.ZERO,
 )
 
-/**
- * Everything the add-debt form collects, in one object.
- *
- * A debt now carries enough detail — a due date, an instalment, what paying early or late costs
- * — that passing it as a dozen positional arguments would be a bug waiting to happen.
- */
+/** Everything the add-debt form collects, in one object. */
 data class DebtDraft(
     val lenderName: String,
     val principal: BigDecimal,
@@ -120,15 +118,51 @@ data class DebtDraft(
     val notes: String? = null,
 )
 
+/** The stored knobs that shape the comparison, gathered so they can be combined as one flow. */
+private data class PlanTuning(
+    val weights: PlanWeights,
+    val thresholds: RatioThresholds,
+)
+
+/** The stored facts the comparison is built from, likewise. */
+private data class PlanInputs(
+    val debts: List<FamilyDebtEntity>,
+    val sisterExpenses: List<SisterExpenseEntity>,
+    val phases: List<IncomePhaseEntity>,
+    val incomeSettings: IncomePlanSettingsEntity?,
+    val recentTransactions: List<TransactionEntity>,
+)
+
 class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
 
     private val familyDao = app.database.familyDao()
     private val incomePlanDao = app.database.incomePlanDao()
+    private val settings = app.settingsRepository
 
     /** How far back the optional actual-vs-planned check looks. It never feeds the plan. */
     private val historyMonths = 2L
 
-    val uiState: StateFlow<FamilyUiState> = combine(
+    /**
+     * The what-if scenario, held here rather than stored.
+     *
+     * It is a question being asked, not a fact about the user's life, so it resets when the
+     * screen goes away. Saving it would quietly turn "what if I got a bonus" into "I get a
+     * bonus", which is exactly the kind of wrong a payoff plan must not be.
+     */
+    private val whatIfFlow = MutableStateFlow(WhatIf.NONE)
+
+    private val tuningFlow = combine(
+        settings.ratioAmberThreshold,
+        settings.ratioRedThreshold,
+        settings.planWeights,
+    ) { amber, red, stored ->
+        PlanTuning(
+            weights = weightsFrom(stored),
+            thresholds = RatioThresholds(amber = amber, red = red),
+        )
+    }
+
+    private val inputsFlow = combine(
         familyDao.observeAllDebts(),
         familyDao.observeAllSisterExpenses(),
         incomePlanDao.observePhases(),
@@ -137,44 +171,120 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             LocalDate.now().minusMonths(historyMonths).withDayOfMonth(1).atStartOfDay(),
             LocalDate.now().plusDays(1).atStartOfDay(),
         ),
-    ) { debts, sisterList, phases, incomeSettings, recentTransactions ->
+    ) { debts, sisterList, phases, incomeSettings, recent ->
+        PlanInputs(debts, sisterList, phases, incomeSettings, recent)
+    }
+
+    val uiState: StateFlow<FamilyUiState> =
+        combine(inputsFlow, tuningFlow, whatIfFlow) { inputs, tuning, whatIf ->
+            buildState(inputs, tuning, whatIf)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FamilyUiState())
+
+    private fun buildState(
+        inputs: PlanInputs,
+        tuning: PlanTuning,
+        whatIf: WhatIf,
+    ): FamilyUiState {
         val today = LocalDate.now()
-        val currentYm = YearMonth.from(today)
+        val startMonth = YearMonth.from(today)
+        val currentYm = startMonth
+
+        val income = toIncomePlan(inputs.phases, inputs.incomeSettings)
+        val active = inputs.debts.filterNot { it.isSettled }
+        val planned = active.map { it.toPlannedDebt(today) }
+        val comparison = if (income != null && planned.isNotEmpty()) {
+            DebtPlanComparer.compare(
+                debts = planned,
+                income = income,
+                startMonth = startMonth,
+                weights = tuning.weights,
+                thresholds = tuning.thresholds,
+                whatIf = whatIf,
+            )
+        } else {
+            null
+        }
+
+        // What the chosen plan asks for each month, per person, at today's balances. Shown on
+        // each person's tab so "my share of this" is answerable without reading the whole table.
+        val monthlyByOwner: Map<DebtOwner, BigDecimal> = planned
+            .groupBy { it.owner }
+            .mapValues { (_, group) ->
+                group.fold(BigDecimal.ZERO) { sum, d -> sum + (d.minimumPayment ?: d.monthlyInterest) }
+                    .setScale(2, RoundingMode.HALF_UP)
+            }
 
         val summaries = DebtHolder.entries.map { holder ->
-            val evaluated = debts
+            val evaluated = inputs.debts
                 .filter { it.holder == holder }
                 .map { EvaluatedDebt(it, it.evaluateAsOf(today)) }
-            val active = evaluated.filter { !it.debt.isSettled }
+            val live = evaluated.filter { !it.debt.isSettled }
             HolderDebtSummary(
                 holder = holder,
                 debts = evaluated,
-                totalPrincipal = active.fold(BigDecimal.ZERO) { acc, item -> acc + item.valuation.remainingPrincipal },
-                totalAccruedInterest = active.fold(BigDecimal.ZERO) { acc, item -> acc + item.valuation.accruedInterest },
-                totalPayableNow = active.fold(BigDecimal.ZERO) { acc, item -> acc + item.valuation.totalPayableToday },
+                totalPrincipal = live.fold(BigDecimal.ZERO) { acc, item -> acc + item.valuation.remainingPrincipal },
+                totalAccruedInterest = live.fold(BigDecimal.ZERO) { acc, item -> acc + item.valuation.accruedInterest },
+                totalPayableNow = live.fold(BigDecimal.ZERO) { acc, item -> acc + item.valuation.totalPayableToday },
+                monthlyPayment = monthlyByOwner[holder.toOwner()] ?: BigDecimal.ZERO,
             )
         }
 
-        val combined = summaries.fold(BigDecimal.ZERO) { acc, s -> acc + s.totalPayableNow }
-        val sisterMonth = sisterList
+        val sisterMonth = inputs.sisterExpenses
             .filter { YearMonth.from(it.date) == currentYm }
             .fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
-        val sisterAll = sisterList.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
 
-        val hasActiveDebts = debts.any { !it.isSettled }
-        val income = toIncomePlan(phases, incomeSettings)
-
-        FamilyUiState(
-            plan = if (income == null) null else buildPlan(debts, income, today),
-            needsIncomePlan = hasActiveDebts && income == null,
-            actualVsPlanned = income?.let { actualVsPlanned(it, recentTransactions, currentYm) },
+        return FamilyUiState(
+            comparison = comparison,
+            planStartMonth = startMonth,
+            needsIncomePlan = planned.isNotEmpty() && income == null,
+            actualVsPlanned = income?.let { actualVsPlanned(it, inputs.recentTransactions, currentYm) },
+            weights = tuning.weights,
+            thresholds = tuning.thresholds,
+            whatIf = whatIf,
             holderSummaries = summaries,
-            combinedFamilyPayable = combined,
-            sisterExpenses = sisterList,
+            combinedFamilyPayable = summaries.fold(BigDecimal.ZERO) { acc, s -> acc + s.totalPayableNow },
+            sisterExpenses = inputs.sisterExpenses,
             sisterThisMonthTotal = sisterMonth,
-            sisterAllTimeTotal = sisterAll,
+            sisterAllTimeTotal = inputs.sisterExpenses.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount },
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FamilyUiState())
+    }
+
+    /**
+     * One stored debt as the planner sees it.
+     *
+     * On a compounding loan the interest already run up has joined the principal and keeps
+     * earning, so it goes in as principal. On a simple one it sits as arrears: owed in full, but
+     * not itself earning. Either way it is carried in, because planning against the bare
+     * principal would give a payoff date that cannot happen.
+     */
+    private fun FamilyDebtEntity.toPlannedDebt(today: LocalDate): PlannedDebt {
+        val valuation = evaluateAsOf(today)
+        val compounds = compounding != InterestCompounding.SIMPLE
+        return PlannedDebt(
+            id = id,
+            name = lenderName,
+            owner = holder.toOwner(),
+            originalPrincipal = principalAmount,
+            principal = if (compounds) valuation.totalPayableToday else valuation.remainingPrincipal,
+            openArrears = if (compounds) BigDecimal.ZERO else valuation.accruedInterest,
+            interestChargedSoFar = valuation.grossAccruedInterest,
+            annualRatePercent = annualRatePercent(),
+            accrual = if (compounds) Accrual.COMPOUNDING else Accrual.SIMPLE,
+            lenderKind = when (lenderType) {
+                LenderType.BANK -> LenderKind.BANK
+                LenderType.APP -> LenderKind.APP
+                LenderType.INFORMAL -> LenderKind.INFORMAL
+            },
+            flexibility = when (flexibility) {
+                DebtFlexibility.FIXED_DEADLINE -> Flexibility.FIXED_DEADLINE
+                DebtFlexibility.FLEXIBLE -> Flexibility.FLEXIBLE
+            },
+            dueMonth = resolvedDueDate()?.let { YearMonth.from(it) },
+            minimumPayment = minimumPayment,
+            prepaymentChargePercent = prepaymentChargePercent,
+            latePenaltyAmount = latePenaltyAmount,
+        )
+    }
 
     /**
      * The entered income, or null when there is not enough of it to plan from.
@@ -202,47 +312,6 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
     }
 
     /**
-     * Turns the stored debts and the entered income into a payoff plan.
-     *
-     * Each debt carries its own rate through to the planner; nothing here assumes they share one.
-     * The plan runs against the remaining principal rather than principal-plus-accrued, because
-     * accrued interest is already-owed arrears while the thing that grows from here is the
-     * principal.
-     */
-    private fun buildPlan(
-        debts: List<FamilyDebtEntity>,
-        income: IncomePlan,
-        today: LocalDate,
-    ): DebtPlanState? {
-        val active = debts.filterNot { it.isSettled }
-        if (active.isEmpty()) return null
-
-        val planned = active.map { debt ->
-            val valuation = debt.evaluateAsOf(today)
-            val compounds = debt.compounding != InterestCompounding.SIMPLE
-            PlannedDebt(
-                id = debt.id,
-                name = debt.lenderName,
-                holder = debt.holder.displayName,
-                // On a compounding loan the interest already run up has joined the principal and
-                // keeps earning, so it goes in as principal. On a simple one it sits as arrears:
-                // owed in full, but not itself earning. Either way it is carried in, because
-                // planning against the bare principal would give a payoff date that cannot happen.
-                principal = if (compounds) valuation.totalPayableToday else valuation.remainingPrincipal,
-                openArrears = if (compounds) BigDecimal.ZERO else valuation.accruedInterest,
-                annualRatePercent = debt.annualRatePercent(),
-                accrual = if (compounds) Accrual.COMPOUNDING else Accrual.SIMPLE,
-            )
-        }
-
-        val startMonth = YearMonth.from(today)
-        return DebtPlanState(
-            comparison = DebtPlanner.compare(planned, income, startMonth),
-            planStartMonth = startMonth,
-        )
-    }
-
-    /**
      * Last full month's recorded income and spending against what the plan assumes.
      *
      * Deliberately read-only: it exists so the user can notice their entered figures have gone
@@ -261,22 +330,63 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         }
         if (inMonth.isEmpty()) return null
 
-        val actualIncome = inMonth
-            .filter { it.kind == TransactionKind.INCOME }
-            .fold(BigDecimal.ZERO) { acc, t -> acc + (t.amount ?: BigDecimal.ZERO) }
-        val actualSpending = inMonth
-            .filter { it.kind.isSpending }
-            .fold(BigDecimal.ZERO) { acc, t -> acc + (t.amount ?: BigDecimal.ZERO) }
-
         return ActualVsPlanned(
             month = lastMonth,
-            actualIncome = actualIncome.setScale(2, RoundingMode.HALF_UP),
-            actualSpending = actualSpending.setScale(2, RoundingMode.HALF_UP),
+            actualIncome = inMonth
+                .filter { it.kind == TransactionKind.INCOME }
+                .fold(BigDecimal.ZERO) { acc, t -> acc + (t.amount ?: BigDecimal.ZERO) }
+                .setScale(2, RoundingMode.HALF_UP),
+            actualSpending = inMonth
+                .filter { it.kind.isSpending }
+                .fold(BigDecimal.ZERO) { acc, t -> acc + (t.amount ?: BigDecimal.ZERO) }
+                .setScale(2, RoundingMode.HALF_UP),
             plannedIncome = income.incomeFor(lastMonth),
             plannedSpending = (income.monthlyLivingCost + income.monthlyBuffer)
                 .setScale(2, RoundingMode.HALF_UP),
         )
     }
+
+    /** Stored weights laid over the defaults, so a factor added later reads back as its default. */
+    private fun weightsFrom(stored: Map<String, Double>): PlanWeights =
+        stored.entries.fold(PlanWeights.DEFAULT) { weights, (name, value) ->
+            PlanWeights.sliders(weights).firstOrNull { it.label == name }
+                ?.set?.invoke(weights, value) ?: weights
+        }
+
+    // ---- what-if -------------------------------------------------------------------------------
+
+    fun setWhatIf(whatIf: WhatIf) {
+        whatIfFlow.value = whatIf
+    }
+
+    fun clearWhatIf() {
+        whatIfFlow.value = WhatIf.NONE
+    }
+
+    // ---- tuning --------------------------------------------------------------------------------
+
+    fun setWeight(label: String, value: Double) {
+        viewModelScope.launch {
+            runCatching { settings.setPlanWeight(label, value) }
+                .onFailure { CrashLog.record(app, "setWeight", it) }
+        }
+    }
+
+    fun resetWeights() {
+        viewModelScope.launch {
+            runCatching { settings.resetPlanWeights() }
+                .onFailure { CrashLog.record(app, "resetWeights", it) }
+        }
+    }
+
+    fun setRatioThresholds(amber: Double, red: Double) {
+        viewModelScope.launch {
+            runCatching { settings.setRatioThresholds(amber, red) }
+                .onFailure { CrashLog.record(app, "setRatioThresholds", it) }
+        }
+    }
+
+    // ---- debts ---------------------------------------------------------------------------------
 
     fun addDebt(holder: DebtHolder, draft: DebtDraft) {
         viewModelScope.launch {
@@ -310,14 +420,22 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         viewModelScope.launch {
             runCatching {
                 val newRepaid = debt.repaidAmount + paymentAmount
-                val settled = newRepaid >= debt.principalAmount
                 familyDao.upsertDebt(
                     debt.copy(
                         repaidAmount = newRepaid,
-                        isSettled = settled,
+                        isSettled = newRepaid >= debt.principalAmount,
                     ),
                 )
             }.onFailure { CrashLog.record(app, "recordRepayment", it) }
+        }
+    }
+
+    /** Records interest handed over, which comes off the accrued pile rather than the principal. */
+    fun recordInterestPayment(debt: FamilyDebtEntity, amount: BigDecimal) {
+        viewModelScope.launch {
+            runCatching {
+                familyDao.upsertDebt(debt.copy(interestPaidAmount = debt.interestPaidAmount + amount))
+            }.onFailure { CrashLog.record(app, "recordInterestPayment", it) }
         }
     }
 
@@ -334,6 +452,8 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
                 .onFailure { CrashLog.record(app, "deleteDebt", it) }
         }
     }
+
+    // ---- sister's exam expenses ------------------------------------------------------------------
 
     fun addSisterExpense(title: String, amount: BigDecimal, date: LocalDate, notes: String?) {
         viewModelScope.launch {
@@ -357,4 +477,12 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
                 .onFailure { CrashLog.record(app, "deleteSisterExpense", it) }
         }
     }
+}
+
+/** The app's own holder enum as the planning module names it. */
+fun DebtHolder.toOwner(): DebtOwner = when (this) {
+    DebtHolder.FATHER -> DebtOwner.FATHER
+    DebtHolder.MOTHER -> DebtOwner.MOTHER
+    DebtHolder.ME -> DebtOwner.ME
+    DebtHolder.SISTER -> DebtOwner.SISTER
 }

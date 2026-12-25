@@ -31,6 +31,12 @@ val Danger = Color(0xFFA3271C)
 val Credit = Color(0xFF1B6B3A)
 val DangerTint = Color(0xFFF8DED8)
 
+/** The amber step between "fine" and "this is a problem". A deep goldenrod rather than a bright
+ * amber, because bright amber on cream is barely legible — this clears 4.7:1 on the card
+ * surface and 5.4:1 on the page. */
+val Caution = Color(0xFF8A5A00)
+val CautionTint = Color(0xFFF6E6C2)
+
 /**
  * Deliberately light-only: the palette is specified as a cream page with warm brown text and
  * orange accents, so it does not follow the system dark setting — an automatic dark flip would

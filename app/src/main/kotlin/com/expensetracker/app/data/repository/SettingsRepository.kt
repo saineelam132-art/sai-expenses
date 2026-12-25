@@ -64,6 +64,48 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[APP_LOCK_ENABLED] = enabled }
     }
 
+    /**
+     * Where the amber and red marks sit on a debt's interest ratios.
+     *
+     * Editable because the right line depends on the borrower, not on arithmetic: 10% of what
+     * you borrowed, gone on interest, is alarming on a six-month loan and unremarkable on a
+     * five-year one.
+     */
+    val ratioAmberThreshold: Flow<Double> =
+        context.dataStore.data.map { it[RATIO_AMBER] ?: DEFAULT_RATIO_AMBER }
+
+    val ratioRedThreshold: Flow<Double> =
+        context.dataStore.data.map { it[RATIO_RED] ?: DEFAULT_RATIO_RED }
+
+    suspend fun setRatioThresholds(amber: Double, red: Double) {
+        context.dataStore.edit {
+            // A red line below the amber one would silently stop amber ever showing.
+            val safeAmber = amber.coerceIn(0.0, 5.0)
+            it[RATIO_AMBER] = safeAmber
+            it[RATIO_RED] = red.coerceIn(safeAmber, 5.0)
+        }
+    }
+
+    /**
+     * The weights behind the "My weighting" plan.
+     *
+     * Stored as plain numbers rather than a serialised object so that adding a factor later
+     * cannot fail to read back an old value — a missing key simply falls back to its default.
+     */
+    val planWeights: Flow<Map<String, Double>> =
+        context.dataStore.data.map { prefs ->
+            WEIGHT_KEYS.mapNotNull { (name, key) -> prefs[key]?.let { name to it } }.toMap()
+        }
+
+    suspend fun setPlanWeight(name: String, value: Double) {
+        val key = WEIGHT_KEYS[name] ?: return
+        context.dataStore.edit { it[key] = value.coerceIn(0.0, 2.0) }
+    }
+
+    suspend fun resetPlanWeights() {
+        context.dataStore.edit { prefs -> WEIGHT_KEYS.values.forEach { prefs.remove(it) } }
+    }
+
     /** Name variants that identify "this is me" as a payee — used to tell a Slice loan
      * disbursement (sent to myself) apart from a Slice-funded payment to a merchant. */
     val ownNameVariants: Flow<Set<String>> =
@@ -84,3 +126,19 @@ class SettingsRepository(private val context: Context) {
         private val OWN_NAME_VARIANTS = stringSetPreferencesKey("own_name_variants")
     }
 }
+
+private val RATIO_AMBER = doublePreferencesKey("ratio_amber_threshold")
+private val RATIO_RED = doublePreferencesKey("ratio_red_threshold")
+private const val DEFAULT_RATIO_AMBER = 0.10
+private const val DEFAULT_RATIO_RED = 0.15
+
+/** One key per weight slider, by the name the UI shows. */
+private val WEIGHT_KEYS: Map<String, androidx.datastore.preferences.core.Preferences.Key<Double>> = mapOf(
+    "Interest rate" to doublePreferencesKey("weight_rate"),
+    "Interest already cost" to doublePreferencesKey("weight_interest_ratio"),
+    "Deadline close" to doublePreferencesKey("weight_tenure"),
+    "Small balance" to doublePreferencesKey("weight_balance"),
+    "Penalty risk" to doublePreferencesKey("weight_penalty"),
+    "Lender won't wait" to doublePreferencesKey("weight_flexibility"),
+    "Whose debt it is" to doublePreferencesKey("weight_owner"),
+)

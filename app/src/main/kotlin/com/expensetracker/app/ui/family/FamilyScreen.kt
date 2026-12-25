@@ -50,10 +50,14 @@ import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
 import com.expensetracker.app.data.db.LenderType
 import com.expensetracker.app.data.db.annualRatePercent
+import com.expensetracker.app.data.db.resolvedDueDate
 import com.expensetracker.app.ui.AppViewModelFactory
+import com.expensetracker.app.ui.theme.Caution
 import com.expensetracker.app.ui.theme.Credit
+import com.expensetracker.core.debt.DebtPlanComparison
 import com.expensetracker.core.debt.PayoffPlan
-import com.expensetracker.core.debt.PayoffStrategy
+import com.expensetracker.core.debt.PlanPick
+import com.expensetracker.core.debt.RatioBand
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -76,6 +80,10 @@ fun FamilyScreen(
     var showAddDebtFor by remember { mutableStateOf<DebtHolder?>(null) }
     var repayTarget by remember { mutableStateOf<FamilyDebtEntity?>(null) }
     var showAddSisterExpense by remember { mutableStateOf(false) }
+    var showAllPlans by remember { mutableStateOf(false) }
+    val ratiosById = remember(state.comparison) {
+        state.comparison?.ratios.orEmpty().associateBy { it.debtId }
+    }
 
     Column(Modifier.fillMaxSize()) {
         // Family Total Payable Header Banner
@@ -113,7 +121,15 @@ fun FamilyScreen(
         if (state.needsIncomePlan) {
             IncomeNeededCard(onOpenIncomePlan)
         }
-        state.plan?.let { PayoffPlanCard(it, state.actualVsPlanned, inr, onOpenIncomePlan) }
+        state.comparison?.let { comparison ->
+            PlanPicksCard(
+                comparison = comparison,
+                actual = state.actualVsPlanned,
+                inr = inr,
+                onOpenIncomePlan = onOpenIncomePlan,
+                onOpenPlans = { showAllPlans = true },
+            )
+        }
 
         TabRow(selectedTabIndex = selectedTab) {
             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Father") })
@@ -208,10 +224,28 @@ fun FamilyScreen(
                                 Text(
                                     "Started ${d.startDate.format(dateFormatter)} (${v.elapsedDays} days ago) • " +
                                         "Rate: ${d.rateValue} ${d.rateMode.unitSuffix} = " +
-                                        "${annualRateText(d.annualRatePercent())} a year (${d.compounding.label})",
+                                        "${annualRateText(d.annualRatePercent())} a year (${d.compounding.label})" +
+                                        (d.resolvedDueDate()?.let { " • due ${it.format(dateFormatter)}" } ?: "") +
+                                        (d.minimumPayment?.let { " • ${inr.format(it)}/mo" } ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                // The two interest ratios, flagged against the thresholds from
+                                // Settings. A loan that has already cost a fifth of what was
+                                // borrowed should say so where the loan is, not only in a summary.
+                                ratiosById[d.id]?.takeIf { !d.isSettled }?.let { ratio ->
+                                    Text(
+                                        "Interest: ${percent(ratio.accruedRatio)} of what was borrowed so far, " +
+                                            "${percent(ratio.projectedRatio)} more to come on minimums only",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (ratio.worstBand == RatioBand.OK) {
+                                            FontWeight.Normal
+                                        } else {
+                                            FontWeight.Bold
+                                        },
+                                        color = bandColor(ratio.worstBand),
+                                    )
+                                }
                                 if (!d.isSettled) {
                                     Text(
                                         "Principal: ${inr.format(v.remainingPrincipal)}  +  Interest: ${inr.format(v.accruedInterest)}  (~${inr.format(v.monthlyInterestEstimate)}/mo)",
@@ -312,6 +346,12 @@ fun FamilyScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showAllPlans) {
+        state.comparison?.let { comparison ->
+            AllPlansDialog(comparison, inr) { showAllPlans = false }
         }
     }
 
@@ -580,6 +620,38 @@ private fun annualRateFrom(rate: BigDecimal, mode: InterestRateMode): Double = w
     InterestRateMode.MONTHLY_RUPEES_PER_HUNDRED -> rate.toDouble() * 12.0
 }
 
+
+@Composable
+private fun RepayDebtDialog(
+    debt: FamilyDebtEntity,
+    onDismiss: () -> Unit,
+    onConfirm: (BigDecimal) -> Unit,
+) {
+    var amountText by remember { mutableStateOf("") }
+    val amount = amountText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Repay Principal: ${debt.lenderName}") },
+        text = {
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { amountText = it },
+                label = { Text("Principal Paid Back (₹)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            Button(onClick = { if (amount != null) onConfirm(amount) }, enabled = amount != null) {
+                Text("Record Payment")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 @Composable
 private fun AddSisterExpenseDialog(
     onDismiss: () -> Unit,
@@ -661,7 +733,7 @@ private fun IncomeNeededCard(onOpenIncomePlan: () -> Unit) {
             Text("No payoff plan yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
                 "Tell the app what you earn each month and what it costs you to live, and it will " +
-                    "work out which debt to clear first and when all of this is over.",
+                    "compare eight ways of clearing these debts and say which to pay first.",
                 style = MaterialTheme.typography.bodySmall,
             )
             TextButton(onClick = onOpenIncomePlan) { Text("Enter income and living cost") }
@@ -670,26 +742,24 @@ private fun IncomeNeededCard(onOpenIncomePlan: () -> Unit) {
 }
 
 /**
- * The payoff plan, above the per-person tabs.
+ * The plan card, above the per-person tabs.
  *
- * It opens with whether the surplus covers the interest, because every other number depends on
- * that answer. A phase where it does not means the total owed grows no matter which debt is paid
- * first, and showing a confident payoff date for those months would be a lie told in a nice font.
+ * It leads with whether the surplus covers the interest, because every other number depends on
+ * that answer. Then three picks rather than one: the cheapest plan is often not the one that
+ * leaves money in hand in a bad month, and pretending there is a single right answer would mean
+ * hiding that. The card stays collapsed by default — it sits above the tabs, and at full height
+ * on a small screen it would push them off.
  */
 @Composable
-private fun PayoffPlanCard(
-    plan: DebtPlanState,
+private fun PlanPicksCard(
+    comparison: DebtPlanComparison,
     actual: ActualVsPlanned?,
     inr: NumberFormat,
     onOpenIncomePlan: () -> Unit,
+    onOpenPlans: () -> Unit,
 ) {
-    val comparison = plan.comparison
-    val recommended = comparison.recommended
-    var showTable by remember { mutableStateOf(false) }
-    // Collapsed by default: this card sits above the per-person tabs, and at full height on a
-    // small screen it would push them off. The headline answers are always visible; the
-    // breakdowns are one tap away.
     var expanded by remember { mutableStateOf(false) }
+    var showTable by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -712,6 +782,15 @@ private fun PayoffPlanCard(
                 TextButton(onClick = onOpenIncomePlan) { Text("Edit income") }
             }
 
+            if (comparison.whatIf.isActive) {
+                Text(
+                    "Showing a what-if, not your actual plan.",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Caution,
+                )
+            }
+
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Owed now, with interest run up", style = MaterialTheme.typography.bodySmall)
                 Text(
@@ -731,8 +810,8 @@ private fun PayoffPlanCard(
 
             HorizontalDivider()
 
-            // What you have, phase by phase. This is the check that decides whether a payoff date
-            // means anything at all.
+            // Whether the money is there at all, phase by phase. This decides whether a payoff
+            // date means anything.
             val phasesToShow = if (expanded) comparison.phases else comparison.phases.take(1)
             phasesToShow.forEach { phase ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -751,139 +830,114 @@ private fun PayoffPlanCard(
             }
 
             if (!comparison.isFullyAffordable) {
-                HorizontalDivider()
-                Text(
-                    "The interest costs more than you have left in " +
-                        if (comparison.unaffordablePhases.size == 1) {
-                            "the ${comparison.unaffordablePhases.first().label} phase."
-                        } else {
-                            "${comparison.unaffordablePhases.size} of these phases."
-                        },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                )
                 comparison.unaffordablePhases.forEach { phase ->
                     Text(
-                        "${phase.label}: short by ${inr.format(phase.shortfall)} a month. " +
-                            "Until that is found — earned or not spent — what is owed grows, " +
-                            "whichever debt you pay first.",
+                        "${phase.label}: short by ${inr.format(phase.shortfall)} a month. Until that " +
+                            "is found — earned or not spent — what is owed grows, whichever debt " +
+                            "you pay first, so there is no honest payoff date for those months.",
                         style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
-                Text(
-                    "So there is no honest payoff date for those months. Everything below assumes " +
-                        "the shortfall gets covered.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
 
             HorizontalDivider()
 
-            recommended.firstTarget?.let { first ->
-                Text(
-                    "Clear ${first.name} first (${first.holder}).",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "${strategyReason(recommended.strategy)} Gone by ${monthText(first.month)}, " +
-                        "and its payment then rolls into the next one.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            PickRow("Cheapest", comparison.cheapest, inr, MaterialTheme.colorScheme.primary)
+            PickRow("Safest", comparison.safest, inr, Credit)
+            PickRow("Balanced", comparison.balanced, inr, Caution)
 
-            val debtFree = recommended.debtFreeMonth
-            if (debtFree != null) {
+            if (comparison.cheapestIsAlsoSafest) {
                 Text(
-                    "Debt-free by ${monthText(debtFree)}" +
-                        (recommended.monthsToDebtFree?.let { " — ${monthsPhrase(it)} from now" } ?: "") + ".",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            } else {
-                Text(
-                    "At this surplus the debts do not clear, so there is no payoff date to give.",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Text(
-                "Interest paid along the way: ${inr.format(recommended.totalInterestPaid)}.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            val saved = comparison.interestSaved
-            val monthsSaved = comparison.monthsSaved
-            if (saved > BigDecimal.ZERO || (monthsSaved != null && monthsSaved > 0)) {
-                Text(
-                    buildString {
-                        append("This order saves ")
-                        append(inr.format(saved))
-                        if (monthsSaved != null && monthsSaved > 0) {
-                            append(" and ")
-                            append(monthsPhrase(monthsSaved))
-                        }
-                        append(" against ")
-                        append(strategyName(comparison.alternative.strategy))
-                        append('.')
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(
-                    "Paying them the other way round (${strategyName(comparison.alternative.strategy)}) " +
-                        "costs the same here.",
+                    "The cheapest plan is also the safest here, so nothing is being traded away.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            if (expanded && recommended.cleared.size > 1) {
+            if (comparison.flaggedDebts.isNotEmpty()) {
                 HorizontalDivider()
-                Text("Order", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                recommended.cleared.forEachIndexed { index, step ->
+                Text(
+                    "Interest flags",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                comparison.flaggedDebts.take(if (expanded) Int.MAX_VALUE else 2).forEach { ratio ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            "${index + 1}. ${step.name}",
+                            ratio.debtName,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(monthText(step.month), style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "${percent(ratio.accruedRatio)} so far · ${percent(ratio.projectedRatio)} to come",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = bandColor(ratio.worstBand),
+                        )
                     }
                 }
             }
 
-            if (expanded && actual != null && actual.isWorthShowing) {
-                HorizontalDivider()
-                Text(
-                    "Last month (${monthText(actual.month)}) the app recorded " +
-                        "${inr.format(actual.actualIncome)} in and ${inr.format(actual.actualSpending)} " +
-                        "spent, against ${inr.format(actual.plannedIncome)} and " +
-                        "${inr.format(actual.plannedSpending)} in this plan. " +
-                        "If that is the new normal, edit the income.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (expanded) {
+                comparison.cheapest.outcome.plan.firstTarget?.let { first ->
+                    HorizontalDivider()
+                    Text(
+                        "Clear ${first.name} first (${first.owner.label}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "Gone by ${monthText(first.month)}, and its payment then rolls into the next one.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                val order = comparison.cheapest.outcome.plan.cleared
+                if (order.size > 1) {
+                    Text("Order", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    order.forEachIndexed { index, step ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                "${index + 1}. ${step.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(monthText(step.month), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+
+                if (actual != null && actual.isWorthShowing) {
+                    HorizontalDivider()
+                    Text(
+                        "Last month (${monthText(actual.month)}) the app recorded " +
+                            "${inr.format(actual.actualIncome)} in and ${inr.format(actual.actualSpending)} " +
+                            "spent, against ${inr.format(actual.plannedIncome)} and " +
+                            "${inr.format(actual.plannedSpending)} in this plan. If that is the new " +
+                            "normal, edit the income.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { expanded = !expanded }) {
                     Text(if (expanded) "Less" else "More detail")
                 }
-                if (recommended.months.isNotEmpty()) {
-                    TextButton(onClick = { showTable = true }) { Text("Month by month") }
-                }
+                TextButton(onClick = onOpenPlans) { Text("All plans") }
+            }
+            if (comparison.cheapest.outcome.plan.months.isNotEmpty()) {
+                TextButton(onClick = { showTable = true }) { Text("Month by month") }
             }
         }
     }
 
     if (showTable) {
         MonthByMonthDialog(
-            plan = recommended,
+            plan = comparison.cheapest.outcome.plan,
             debtNames = comparison.debtNames,
             inr = inr,
             onDismiss = { showTable = false },
@@ -891,12 +945,46 @@ private fun PayoffPlanCard(
     }
 }
 
+/** One of the three recommendations: what it is, what it costs, and why it was picked. */
+@Composable
+private fun PickRow(
+    label: String,
+    pick: PlanPick,
+    inr: NumberFormat,
+    accent: Color,
+) {
+    val outcome = pick.outcome
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                "$label · ${outcome.strategy.label}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                inr.format(outcome.totalCost),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Text(
+            outcome.debtFreeMonth?.let { "Debt-free by ${monthText(it)}." }
+                ?: "Does not clear at this surplus.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            pick.reason,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 /**
- * Every month of the plan, in order: what came in, what was left over, which debt the spare money
- * went to, and what is still owed on each at the end of it.
- *
- * It is a dialog rather than part of the card because it is long, and because it is the thing you
- * open when you want to check the plan rather than follow it.
+ * Every month of a plan: what came in, what was left over, which debt the spare money went to,
+ * and what is still owed on each at the end of it.
  */
 @Composable
 private fun MonthByMonthDialog(
@@ -907,7 +995,7 @@ private fun MonthByMonthDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Month by month") },
+        title = { Text("Month by month · ${plan.strategy.label}") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -939,7 +1027,12 @@ private fun MonthByMonthDialog(
                         )
                         if (month.targetDebtName != null && month.extraToTarget > BigDecimal.ZERO) {
                             Text(
-                                "Extra ${inr.format(month.extraToTarget)} → ${month.targetDebtName}",
+                                "Extra ${inr.format(month.extraToTarget)} → ${month.targetDebtName}" +
+                                    if (month.prepaymentCharged > BigDecimal.ZERO) {
+                                        " (plus ${inr.format(month.prepaymentCharged)} charged for paying early)"
+                                    } else {
+                                        ""
+                                    },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -948,6 +1041,15 @@ private fun MonthByMonthDialog(
                             Text(
                                 "Nothing spare: the interest was not fully covered this month.",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (month.penaltyDebtCount > 0) {
+                            Text(
+                                "Late fee ${inr.format(month.penaltyCharged)} on " +
+                                    "${month.penaltyDebtCount} ${if (month.penaltyDebtCount == 1) "debt" else "debts"}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
@@ -987,8 +1089,7 @@ private fun MonthByMonthDialog(
     )
 }
 
-/** How many months the table draws. Everything is scrolled inside a dialog, so this is a limit
- * on how much is built at once, not on how long the plan may be. */
+/** How many months the table draws at once. Not a limit on how long a plan may be. */
 private const val MAX_TABLE_MONTHS = 60
 
 private val MONTH_LABEL: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yyyy")
@@ -1006,14 +1107,13 @@ private fun annualRateText(annualPercent: Double): String =
         String.format(Locale.US, "%.2f%%", annualPercent)
     }
 
-private fun strategyName(strategy: PayoffStrategy): String = when (strategy) {
-    PayoffStrategy.AVALANCHE -> "highest rate first"
-    PayoffStrategy.SNOWBALL -> "smallest balance first"
-}
+private fun percent(ratio: Double): String = String.format(Locale.US, "%.0f%%", ratio * 100.0)
 
-private fun strategyReason(strategy: PayoffStrategy): String = when (strategy) {
-    PayoffStrategy.AVALANCHE -> "It is the dearest money you are borrowing."
-    PayoffStrategy.SNOWBALL -> "Clearing the smallest frees its payment soonest, and here that works out cheaper overall."
+@Composable
+private fun bandColor(band: RatioBand): Color = when (band) {
+    RatioBand.OK -> MaterialTheme.colorScheme.onSurfaceVariant
+    RatioBand.AMBER -> Caution
+    RatioBand.RED -> MaterialTheme.colorScheme.error
 }
 
 private fun monthsPhrase(months: Int): String = when {
@@ -1021,4 +1121,139 @@ private fun monthsPhrase(months: Int): String = when {
     months < 12 -> "$months months"
     months % 12 == 0 -> "${months / 12} ${if (months / 12 == 1) "year" else "years"}"
     else -> "${months / 12}y ${months % 12}m"
+}
+
+/**
+ * Every ordering side by side, including the do-nothing baseline.
+ *
+ * The picks above answer "which one"; this answers "what else was considered, and by how much
+ * did it lose". A recommendation nobody can check is just an assertion.
+ */
+@Composable
+private fun AllPlansDialog(
+    comparison: DebtPlanComparison,
+    inr: NumberFormat,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("All plans") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val baseline = comparison.baseline
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        baseline.strategy.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        baseline.strategy.idea,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        baseline.monthsToDebtFree?.let { "Clears in ${monthsPhrase(it)}." }
+                            ?: "Never clears the debts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    HorizontalDivider()
+                }
+
+                comparison.plans.forEach { outcome ->
+                    val tags = buildList {
+                        if (outcome.strategy == comparison.cheapest.outcome.strategy) add("cheapest")
+                        if (outcome.strategy == comparison.safest.outcome.strategy) add("safest")
+                        if (outcome.strategy == comparison.balanced.outcome.strategy) add("balanced")
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                outcome.strategy.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (tags.isNotEmpty()) {
+                                Text(
+                                    tags.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Text(
+                            outcome.strategy.idea,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Costs in total", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                inr.format(outcome.totalCost),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Debt-free", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                outcome.debtFreeMonth?.let { monthText(it) } ?: "never",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Tightest month leaves", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                inr.format(outcome.plan.worstMonthCashLeft),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (outcome.plan.worstMonthCashLeft < BigDecimal.ZERO) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    Credit
+                                },
+                            )
+                        }
+                        if (outcome.plan.penaltyMonths > 0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Months exposed to a late fee", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    outcome.plan.penaltyMonths.toString(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        if (outcome.plan.totalPrepaymentCharges > BigDecimal.ZERO) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Charged for paying early", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    inr.format(outcome.plan.totalPrepaymentCharges),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Caution,
+                                )
+                            }
+                        }
+                        Text(
+                            if (outcome.savedVsBaseline >= BigDecimal.ZERO) {
+                                "Saves ${inr.format(outcome.savedVsBaseline)} against minimums only, over the same months."
+                            } else {
+                                "Costs ${inr.format(outcome.savedVsBaseline.abs())} more than minimums only, over the same months."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
