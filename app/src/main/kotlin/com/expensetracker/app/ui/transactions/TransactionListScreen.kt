@@ -1,70 +1,115 @@
 package com.expensetracker.app.ui.transactions
 
+import android.Manifest
+import android.app.TimePickerDialog
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.expensetracker.app.accounting.SLICE_LEDGER_ACCOUNT_ID
+import com.expensetracker.app.data.GroupSplitParticipant
 import com.expensetracker.app.data.db.ContactEntity
 import com.expensetracker.app.data.db.LedgerAccountEntity
 import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.data.db.sectorLabel
+import com.expensetracker.app.notify.FriendReminderScheduler
 import com.expensetracker.app.ui.AppViewModelFactory
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.TransactionKind
 import com.expensetracker.core.model.TransactionType
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
 fun TransactionListScreen(factory: AppViewModelFactory, initialTransactionId: Long? = null) {
+    val context = LocalContext.current
+    val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val viewModel: TransactionListViewModel = viewModel(factory = factory)
     val allItems = viewModel.allTransactions.collectAsLazyPagingItems()
     val reviewItems = viewModel.needsReview.collectAsLazyPagingItems()
+    val ignoredItems = viewModel.ignoredTransactions.collectAsLazyPagingItems()
     val totalCount by viewModel.totalCount.collectAsState()
     val needsReviewCount by viewModel.needsReviewCount.collectAsState()
+    val ignoredCount by viewModel.ignoredCount.collectAsState()
     val contacts by viewModel.contacts.collectAsState()
     val loans by viewModel.loans.collectAsState()
     val customCategories by viewModel.customCategories.collectAsState()
-    var tab by remember { mutableStateOf(0) }
+
+    var tab by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<TransactionEntity?>(null) }
     var editingKind by remember { mutableStateOf<TransactionEntity?>(null) }
     var editingNote by remember { mutableStateOf<TransactionEntity?>(null) }
+    var splittingTx by remember { mutableStateOf<TransactionEntity?>(null) }
 
-    // Deep-linked from a notification tap — looked up directly rather than searched for in the
-    // (paged) list, since the tapped transaction might not be within the currently-loaded pages.
     val deepLinked by viewModel.deepLinkedTransaction.collectAsState()
     LaunchedEffect(initialTransactionId) {
         if (initialTransactionId != null) viewModel.loadDeepLinkedTransaction(initialTransactionId)
@@ -79,26 +124,50 @@ fun TransactionListScreen(factory: AppViewModelFactory, initialTransactionId: Lo
     Column(Modifier.fillMaxWidth()) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("All ($totalCount)") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Needs review ($needsReviewCount)") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Review ($needsReviewCount)") })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Ignored ($ignoredCount)") })
         }
 
-        if (tab == 0) {
-            PagedTransactionList(
-                allItems,
+        when (tab) {
+            0 -> PagedTransactionList(
+                items = allItems,
                 onSelectCategory = { editing = it },
                 onSelectKind = { editingKind = it },
                 onSelectNote = { editingNote = it },
+                onSplit = { splittingTx = it },
+                onIgnore = { viewModel.ignoreTransaction(it, context) },
+                onCancelReminder = { viewModel.clearReminder(it, context) },
             )
-        } else {
-            PagedReviewList(
-                reviewItems,
+            1 -> PagedReviewList(
+                items = reviewItems,
                 reviewCount = needsReviewCount,
-                onSelfTransfer = { viewModel.correctKind(it, TransactionKind.SELF_TRANSFER, null, null) },
-                onIncome = { viewModel.correctKind(it, TransactionKind.INCOME, null, null) },
-                onIgnore = { viewModel.markReviewed(it) },
+                onSelfTransfer = {
+                    viewModel.setKindWithReminder(it, TransactionKind.SELF_TRANSFER, null, null, null, context)
+                },
+                onIncome = {
+                    viewModel.setKindWithReminder(it, TransactionKind.INCOME, null, null, null, context)
+                },
+                onIgnore = { viewModel.ignoreTransaction(it, context) },
                 onTagCategory = { editing = it },
+                onSplit = { splittingTx = it },
+            )
+            else -> PagedIgnoredList(
+                items = ignoredItems,
+                onRestore = { viewModel.restoreIgnoredTransaction(it) },
             )
         }
+    }
+
+    splittingTx?.let { tx ->
+        GroupSplitDialog(
+            transaction = tx,
+            existingContacts = contacts,
+            onDismiss = { splittingTx = null },
+            onConfirm = { myShare, participants ->
+                viewModel.splitTransaction(tx, myShare, participants)
+                splittingTx = null
+            },
+        )
     }
 
     editing?.let { transaction ->
@@ -123,8 +192,35 @@ fun TransactionListScreen(factory: AppViewModelFactory, initialTransactionId: Lo
             contacts = contacts,
             loans = loans,
             onDismiss = { editingKind = null },
-            onConfirm = { kind, contactId, loanId ->
-                viewModel.correctKind(transaction, kind, contactId, loanId)
+            onConfirm = { kind, contactId, loanId, reminderAt ->
+                val isReminderKind = kind == TransactionKind.LENT || kind == TransactionKind.BORROWED
+                val reminderMillis = if (isReminderKind) {
+                    reminderAt?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+                } else {
+                    null
+                }
+
+                viewModel.setKindWithReminder(
+                    transaction = transaction,
+                    kind = kind,
+                    contactId = contactId,
+                    loanId = loanId,
+                    reminderAtMillis = reminderMillis,
+                    context = context,
+                )
+
+                if (reminderAt != null && contactId != null && isReminderKind) {
+                    val friendName = contacts.firstOrNull { it.id == contactId }?.name ?: "Friend"
+                    val amountText = transaction.amount?.let { inr.format(it) } ?: ""
+                    FriendReminderScheduler.schedule(
+                        context = context,
+                        transactionId = transaction.id,
+                        kind = kind,
+                        contactName = friendName,
+                        amountText = amountText,
+                        reminderAt = reminderAt,
+                    )
+                }
                 editingKind = null
             },
             onAddContact = { viewModel.addContact(it) },
@@ -149,45 +245,39 @@ private fun PagedTransactionList(
     onSelectCategory: (TransactionEntity) -> Unit,
     onSelectKind: (TransactionEntity) -> Unit,
     onSelectNote: (TransactionEntity) -> Unit,
+    onSplit: (TransactionEntity) -> Unit,
+    onIgnore: (TransactionEntity) -> Unit,
+    onCancelReminder: (TransactionEntity) -> Unit,
 ) {
     LazyColumn(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // key = null (default) rather than item.id: Paging's own placeholder/load-state
-        // bookkeeping already keys by position, and a malformed row (see the null-check inside
-        // the loop) must never crash the whole list — a bad key derivation could.
         items(items.itemCount) { index ->
             val transaction = items[index]
             if (transaction != null) {
                 TransactionRow(
-                    transaction,
+                    transaction = transaction,
                     onClickCategory = { onSelectCategory(transaction) },
                     onClickKind = { onSelectKind(transaction) },
                     onClickNote = { onSelectNote(transaction) },
+                    onSplit = { onSplit(transaction) },
+                    onIgnore = { onIgnore(transaction) },
+                    onCancelReminder = { onCancelReminder(transaction) },
                 )
             }
         }
-
         if (items.loadState.append is LoadState.Loading) {
-            item {
-                Box(Modifier.fillMaxWidth().padding(16.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.padding(8.dp))
-                }
-            }
+            item { Box(Modifier.fillMaxWidth().padding(16.dp)) { CircularProgressIndicator() } }
         }
         if (items.itemCount == 0 && items.loadState.refresh !is LoadState.Loading) {
-            item { Text("Nothing here yet.", style = MaterialTheme.typography.bodyMedium) }
+            item { Text("No active transactions yet.", style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }
 
-/**
- * Bulk-resolve review queue (section 12): "N new transactions to review," each row resolved
- * instantly with a one-tap chip — [Self Transfer] [Income] [Ignore] [Tag category] — no
- * per-transaction screen needed. Still paginated (~20 at a time) like [PagedTransactionList] —
- * this is a UI shape, not an unbounded query.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PagedReviewList(
     items: LazyPagingItems<TransactionEntity>,
@@ -196,14 +286,19 @@ private fun PagedReviewList(
     onIncome: (TransactionEntity) -> Unit,
     onIgnore: (TransactionEntity) -> Unit,
     onTagCategory: (TransactionEntity) -> Unit,
+    onSplit: (TransactionEntity) -> Unit,
 ) {
+    val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM, hh:mm a") }
+
     LazyColumn(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
             Text(
-                if (reviewCount > 0) "$reviewCount new transactions to review" else "All caught up!",
+                if (reviewCount > 0) "$reviewCount transactions to review" else "All caught up!",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )
@@ -211,138 +306,389 @@ private fun PagedReviewList(
         items(items.itemCount) { index ->
             val transaction = items[index]
             if (transaction != null) {
-                ReviewRow(
-                    transaction,
-                    onSelfTransfer = { onSelfTransfer(transaction) },
-                    onIncome = { onIncome(transaction) },
-                    onIgnore = { onIgnore(transaction) },
-                    onTagCategory = { onTagCategory(transaction) },
-                )
-            }
-        }
-
-        if (items.loadState.append is LoadState.Loading) {
-            item {
-                Box(Modifier.fillMaxWidth().padding(16.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.padding(8.dp))
+                Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = transaction.amount?.let { inr.format(it) } ?: "Amount unknown",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (transaction.type == TransactionType.CREDIT) Color(0xFF1B7A43) else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(transaction.transactionDateTime.format(dateFormatter), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(transaction.merchant ?: "Unknown payee", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AssistChip(onClick = { onTagCategory(transaction) }, label = { Text("Tag category") })
+                            if (transaction.amount != null && transaction.amount > BigDecimal.ZERO) {
+                                AssistChip(onClick = { onSplit(transaction) }, label = { Text("Split") })
+                            }
+                            AssistChip(onClick = { onSelfTransfer(transaction) }, label = { Text("Self Transfer") })
+                            AssistChip(onClick = { onIncome(transaction) }, label = { Text("Income") })
+                            AssistChip(onClick = { onIgnore(transaction) }, label = { Text("Ignore") })
+                        }
+                    }
                 }
             }
-        }
-        if (items.itemCount == 0 && items.loadState.refresh !is LoadState.Loading) {
-            item { Text("Nothing here yet.", style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }
 
 @Composable
-private fun ReviewRow(
-    transaction: TransactionEntity,
-    onSelfTransfer: () -> Unit,
-    onIncome: () -> Unit,
-    onIgnore: () -> Unit,
-    onTagCategory: () -> Unit,
+private fun PagedIgnoredList(
+    items: LazyPagingItems<TransactionEntity>,
+    onRestore: (TransactionEntity) -> Unit,
 ) {
     val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM, HH:mm") }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = transaction.amount?.let { inr.format(it) } ?: "Amount unknown",
-                    fontWeight = FontWeight.Bold,
-                    color = if (transaction.type == TransactionType.CREDIT) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                Text(transaction.transactionDateTime.format(dateFormatter), style = MaterialTheme.typography.bodySmall)
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM, hh:mm a") }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(items.itemCount) { index ->
+            val tx = items[index]
+            if (tx != null) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tx.merchant ?: "Unknown", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${tx.amount?.let { inr.format(it) } ?: "—"} • ${tx.transactionDateTime.format(dateFormatter)}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        TextButton(onClick = { onRestore(tx) }) { Text("Restore") }
+                    }
+                }
             }
-            Text(transaction.merchant ?: "Unknown payee", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "Auto-tagged: ${transaction.sectorLabel}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AssistChip(onClick = onSelfTransfer, label = { Text("Self Transfer") })
-                AssistChip(onClick = onIncome, label = { Text("Income") })
-                AssistChip(onClick = onIgnore, label = { Text("Ignore") })
-                AssistChip(onClick = onTagCategory, label = { Text("Tag category") })
-            }
+        }
+        if (items.itemCount == 0 && items.loadState.refresh !is LoadState.Loading) {
+            item { Text("No ignored transactions.", style = MaterialTheme.typography.bodyMedium) }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransactionRow(
     transaction: TransactionEntity,
     onClickCategory: () -> Unit,
     onClickKind: () -> Unit,
     onClickNote: () -> Unit,
+    onSplit: () -> Unit,
+    onIgnore: () -> Unit,
+    onCancelReminder: () -> Unit,
 ) {
     val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM, HH:mm") }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM, hh:mm a") }
+    Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = transaction.amount?.let { inr.format(it) } ?: "Amount unknown",
+                    text = (if (transaction.type == TransactionType.CREDIT) "+ " else "- ") +
+                        (transaction.amount?.let { inr.format(it) } ?: "Amount unknown"),
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (transaction.type == TransactionType.CREDIT) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = if (transaction.type == TransactionType.CREDIT) Color(0xFF1B7A43) else MaterialTheme.colorScheme.onSurface,
                 )
                 Text(transaction.transactionDateTime.format(dateFormatter), style = MaterialTheme.typography.bodySmall)
             }
-            Text(transaction.merchant ?: "Unknown payee", style = MaterialTheme.typography.bodyMedium)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onClickCategory) { Text(transaction.sectorLabel, style = MaterialTheme.typography.labelMedium) }
-                TextButton(onClick = onClickKind) {
-                    Text(
-                        transaction.kind.displayName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (transaction.kindConfident) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
+            Text(transaction.merchant ?: "Unknown payee", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            if (!transaction.notes.isNullOrBlank()) {
+                Text(
+                    transaction.notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                if (transaction.needsReview) {
-                    Text(
-                        "Needs review",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else if (transaction.isLargeTransaction) {
-                    Text(
-                        "Large",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                TextButton(onClick = onClickNote) {
-                    Text(
-                        transaction.notes?.takeIf { it.isNotBlank() } ?: "Add note",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (transaction.notes.isNullOrBlank()) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AssistChip(onClick = onClickCategory, label = { Text(transaction.sectorLabel) })
+                AssistChip(onClick = onClickKind, label = { Text(transaction.kind.displayName) })
+                val reminderMillis = transaction.reminderAtMillis
+                if (reminderMillis != null) {
+                    val reminderLabel = remember(reminderMillis) {
+                        val dt = Instant.ofEpochMilli(reminderMillis)
+                            .atZone(ZoneId.systemDefault())
+                            .toLocalDateTime()
+                        "Due ${dt.format(DateTimeFormatter.ofPattern("dd MMM, hh:mm a"))}"
+                    }
+                    InputChip(
+                        selected = true,
+                        onClick = onCancelReminder,
+                        label = { Text(reminderLabel) },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel reminder",
+                                modifier = Modifier.size(16.dp),
+                            )
                         },
                     )
                 }
+                if (transaction.amount != null && transaction.amount > BigDecimal.ZERO) {
+                    AssistChip(onClick = onSplit, label = { Text("Split") })
+                }
+                AssistChip(
+                    onClick = onClickNote,
+                    label = { Text(if (transaction.notes.isNullOrBlank()) "Note" else "Edit note") },
+                )
+                AssistChip(onClick = onIgnore, label = { Text("Ignore") })
             }
         }
     }
+}
+
+/**
+ * Group Split Dialog supporting both SENT (DEBIT) and RECEIVED (CREDIT) transactions,
+ * Equal division across N people OR Manual per-person entry, with smart friend autocomplete.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupSplitDialog(
+    transaction: TransactionEntity,
+    existingContacts: List<ContactEntity>,
+    onDismiss: () -> Unit,
+    onConfirm: (myShare: BigDecimal, participants: List<GroupSplitParticipant>) -> Unit,
+) {
+    val totalAmount = transaction.amount ?: BigDecimal.ZERO
+    val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
+
+    var equalSplit by remember { mutableStateOf(true) }
+    var totalPeople by remember { mutableIntStateOf(2) }
+    var totalPeopleText by remember { mutableStateOf("2") }
+    val friendNames = remember { mutableStateListOf("") }
+    val friendManualAmounts = remember { mutableStateListOf("") }
+    var myManualAmountText by remember { mutableStateOf("") }
+
+    fun resizeFriends(newTotalPeople: Int, syncText: Boolean = true) {
+        val targetFriends = (newTotalPeople - 1).coerceAtLeast(1)
+        totalPeople = targetFriends + 1
+        if (syncText) totalPeopleText = totalPeople.toString()
+        while (friendNames.size < targetFriends) {
+            friendNames.add("")
+            friendManualAmounts.add("")
+        }
+        while (friendNames.size > targetFriends) {
+            friendNames.removeAt(friendNames.lastIndex)
+            friendManualAmounts.removeAt(friendManualAmounts.lastIndex)
+        }
+    }
+
+    val equalEach = if (totalPeople > 0) {
+        totalAmount.divide(BigDecimal.valueOf(totalPeople.toLong()), 2, RoundingMode.HALF_UP)
+    } else {
+        BigDecimal.ZERO
+    }
+
+    val computedMyShare: BigDecimal
+    val computedFriendShares: List<BigDecimal>
+    if (equalSplit) {
+        computedFriendShares = List(friendNames.size) { equalEach }
+        val friendsSum = computedFriendShares.fold(BigDecimal.ZERO, BigDecimal::add)
+        computedMyShare = (totalAmount - friendsSum).coerceAtLeast(BigDecimal.ZERO)
+    } else {
+        computedFriendShares = friendManualAmounts.map {
+            it.trim().toBigDecimalOrNull()?.setScale(2, RoundingMode.HALF_UP) ?: BigDecimal.ZERO
+        }
+        computedMyShare = myManualAmountText.trim().toBigDecimalOrNull()?.setScale(2, RoundingMode.HALF_UP) ?: BigDecimal.ZERO
+    }
+
+    val allocatedTotal = computedMyShare + computedFriendShares.fold(BigDecimal.ZERO, BigDecimal::add)
+    val difference = (totalAmount - allocatedTotal).setScale(2, RoundingMode.HALF_UP)
+    val isBalanced = difference.abs() <= BigDecimal("0.01")
+    val allNamed = friendNames.all { it.isNotBlank() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Split ${if (transaction.type == TransactionType.CREDIT) "Received" else "Sent"} Transaction")
+                Text(
+                    "Total: ${inr.format(totalAmount)} • ${transaction.merchant ?: "Transaction"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = equalSplit,
+                        onClick = { equalSplit = true },
+                        label = { Text("Equal Split") },
+                    )
+                    FilterChip(
+                        selected = !equalSplit,
+                        onClick = {
+                            equalSplit = false
+                            myManualAmountText = equalEach.toPlainString()
+                            friendNames.indices.forEach { idx ->
+                                if (friendManualAmounts[idx].isBlank()) {
+                                    friendManualAmounts[idx] = equalEach.toPlainString()
+                                }
+                            }
+                        },
+                        label = { Text("Manual Entry") },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Total People (You + Friends)", style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = totalPeopleText,
+                            onValueChange = { raw ->
+                                val digitsOnly = raw.filter { it.isDigit() }
+                                totalPeopleText = digitsOnly
+                                val parsed = digitsOnly.toIntOrNull()
+                                if (parsed != null && parsed in 2..20) {
+                                    resizeFriends(parsed, syncText = false)
+                                }
+                            },
+                            modifier = Modifier
+                                .width(64.dp)
+                                .onFocusChanged { focusState ->
+                                    if (!focusState.isFocused) {
+                                        val parsed = totalPeopleText.toIntOrNull()
+                                        if (parsed == null) {
+                                            totalPeopleText = totalPeople.toString()
+                                        } else {
+                                            resizeFriends(parsed.coerceIn(2, 20), syncText = true)
+                                        }
+                                    }
+                                },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        TextButton(onClick = { if (totalPeople > 2) resizeFriends(totalPeople - 1) }) { Text("-") }
+                        TextButton(onClick = { if (totalPeople < 20) resizeFriends(totalPeople + 1) }) { Text("+") }
+                    }
+                }
+
+                HorizontalDivider()
+
+                if (equalSplit) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Your share", fontWeight = FontWeight.SemiBold)
+                        Text(inr.format(computedMyShare), fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = myManualAmountText,
+                        onValueChange = { myManualAmountText = it },
+                        label = { Text("Your share (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                friendNames.forEachIndexed { idx, nameValue ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = nameValue,
+                                onValueChange = { friendNames[idx] = it },
+                                label = { Text("Friend ${idx + 1} name") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f),
+                            )
+                            if (equalSplit) {
+                                Text(
+                                    inr.format(computedFriendShares[idx]),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(0.8f),
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = friendManualAmounts[idx],
+                                    onValueChange = { friendManualAmounts[idx] = it },
+                                    label = { Text("₹ Share") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.9f),
+                                )
+                            }
+                        }
+
+                        val query = nameValue.trim()
+                        val matches = if (query.isEmpty()) {
+                            existingContacts.take(4)
+                        } else {
+                            existingContacts.filter {
+                                it.name.contains(query, ignoreCase = true) && !it.name.equals(query, ignoreCase = true)
+                            }.take(4)
+                        }
+                        if (matches.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                matches.forEach { contact ->
+                                    AssistChip(
+                                        onClick = { friendNames[idx] = contact.name },
+                                        label = { Text(contact.name) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!equalSplit) {
+                    Text(
+                        text = if (isBalanced) {
+                            "Exact match: ${inr.format(allocatedTotal)} / ${inr.format(totalAmount)}"
+                        } else {
+                            "Unallocated difference: ${inr.format(difference)}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isBalanced) Color(0xFF1B7A43) else MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val committedPeople = (totalPeopleText.toIntOrNull() ?: totalPeople).coerceIn(2, 20)
+                    resizeFriends(committedPeople, syncText = true)
+                    val participants = friendNames.mapIndexed { idx, name ->
+                        GroupSplitParticipant(name = name.trim(), shareAmount = computedFriendShares[idx])
+                    }
+                    onConfirm(computedMyShare, participants)
+                },
+                enabled = isBalanced && allNamed,
+            ) { Text("Apply Split") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -364,11 +710,6 @@ private fun NoteEditorDialog(transaction: TransactionEntity, onDismiss: () -> Un
     )
 }
 
-/**
- * One manually-pickable transaction type. [label] is phrased the way the action is thought about
- * ("Borrowed from Friend") rather than in ledger terms ("Borrowed"); [fixedLoanId] pins the
- * choice to a specific account, which is how "Loan Taken from Slice" skips the loan picker.
- */
 private data class KindOption(
     val label: String,
     val kind: TransactionKind,
@@ -392,19 +733,49 @@ private val kindOptions = listOf(
     KindOption("Cash Deposit", TransactionKind.CASH_DEPOSIT),
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun KindPickerDialog(
     transaction: TransactionEntity,
     contacts: List<ContactEntity>,
     loans: List<LedgerAccountEntity>,
     onDismiss: () -> Unit,
-    onConfirm: (TransactionKind, contactId: String?, loanId: String?) -> Unit,
+    onConfirm: (TransactionKind, contactId: String?, loanId: String?, reminderAt: LocalDateTime?) -> Unit,
     onAddContact: (String) -> Unit,
 ) {
-    // Two-step for types that need a contact or loan: pick the type, then pick which one, rather
-    // than one long list mixing types with linkage targets.
+    val context = LocalContext.current
     var pending by remember { mutableStateOf<KindOption?>(null) }
+    var selectedContact by remember { mutableStateOf<ContactEntity?>(null) }
     var newFriend by remember { mutableStateOf("") }
+
+    var reminderEnabled by remember { mutableStateOf(true) }
+    var reminderDate by remember { mutableStateOf(LocalDate.now().plusDays(7)) }
+    var reminderTime by remember { mutableStateOf(LocalTime.of(10, 0)) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    val needsReminderStep =
+        pending?.kind == TransactionKind.LENT || pending?.kind == TransactionKind.BORROWED
+
+    if (showDatePicker) {
+        val initialMillis = reminderDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let {
+                        reminderDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    showDatePicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("Cancel") } },
+        ) { DatePicker(state = state) }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -412,6 +783,8 @@ private fun KindPickerDialog(
             val option = pending
             Text(
                 when {
+                    option != null && needsReminderStep && selectedContact != null ->
+                        "Set reminder for ${selectedContact!!.name}?"
                     option != null && option.kind.requiresContact -> "Which friend?"
                     option != null && option.kind.requiresLoan -> "Which loan?"
                     else -> "Transaction type: ${transaction.merchant ?: "this transaction"}"
@@ -419,31 +792,42 @@ private fun KindPickerDialog(
             )
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 val option = pending
                 when {
                     option == null -> {
                         kindOptions.forEach { candidate ->
                             TextButton(
                                 onClick = {
-                                    val needsPick = (candidate.kind.requiresContact) ||
+                                    val needsPick = candidate.kind.requiresContact ||
                                         (candidate.kind.requiresLoan && candidate.fixedLoanId == null)
                                     if (needsPick) {
                                         pending = candidate
                                     } else {
-                                        onConfirm(candidate.kind, null, candidate.fixedLoanId)
+                                        onConfirm(candidate.kind, null, candidate.fixedLoanId, null)
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(candidate.label, modifier = Modifier.fillMaxWidth()) }
                         }
                     }
-                    option.kind.requiresContact -> {
-                        // Always asked, never inferred from the payee name — getting the wrong
-                        // friend silently moves money against the wrong person's balance.
+
+                    option.kind.requiresContact && (!needsReminderStep || selectedContact == null) -> {
                         contacts.forEach { contact ->
                             TextButton(
-                                onClick = { onConfirm(option.kind, contact.id, null) },
+                                onClick = {
+                                    if (needsReminderStep) {
+                                        selectedContact = contact
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    } else {
+                                        onConfirm(option.kind, contact.id, null, null)
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(contact.name, modifier = Modifier.fillMaxWidth()) }
                         }
@@ -456,17 +840,50 @@ private fun KindPickerDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         TextButton(
-                            onClick = { if (newFriend.isNotBlank()) onAddContact(newFriend.trim()) },
+                            onClick = {
+                                if (newFriend.isNotBlank()) {
+                                    onAddContact(newFriend.trim())
+                                    newFriend = ""
+                                }
+                            },
                             enabled = newFriend.isNotBlank(),
                         ) { Text("Add friend") }
                     }
+
+                    needsReminderStep && selectedContact != null -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Due date & time alert")
+                            Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
+                        }
+                        if (reminderEnabled) {
+                            TextButton(onClick = { showDatePicker = true }) {
+                                Text("Date: ${reminderDate.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))}")
+                            }
+                            TextButton(onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute -> reminderTime = LocalTime.of(hour, minute) },
+                                    reminderTime.hour,
+                                    reminderTime.minute,
+                                    false,
+                                ).show()
+                            }) {
+                                Text("Time: ${reminderTime.format(DateTimeFormatter.ofPattern("hh:mm a"))}")
+                            }
+                        }
+                    }
+
                     else -> {
                         if (loans.isEmpty()) {
                             Text("No loans set up yet — add one in Setup first.", style = MaterialTheme.typography.bodySmall)
                         }
                         loans.forEach { loan ->
                             TextButton(
-                                onClick = { onConfirm(option.kind, null, loan.id) },
+                                onClick = { onConfirm(option.kind, null, loan.id, null) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(loan.name, modifier = Modifier.fillMaxWidth()) }
                         }
@@ -474,16 +891,19 @@ private fun KindPickerDialog(
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            val option = pending
+            if (option != null && needsReminderStep && selectedContact != null) {
+                Button(onClick = {
+                    val trigger = if (reminderEnabled) LocalDateTime.of(reminderDate, reminderTime) else null
+                    onConfirm(option.kind, selectedContact!!.id, null, trigger)
+                }) { Text("Save") }
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
-/**
- * The categorize popup. Below the built-in sectors it lists any the user has invented, then a
- * free-text box for a new one — typing a sector here saves this transaction under it *and*
- * remembers it, so it appears in this list for every future transaction.
- */
 @Composable
 private fun CategoryPickerDialog(
     transaction: TransactionEntity,

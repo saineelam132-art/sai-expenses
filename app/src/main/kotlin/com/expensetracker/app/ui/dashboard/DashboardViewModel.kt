@@ -2,201 +2,245 @@ package com.expensetracker.app.ui.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.expensetracker.app.data.db.LedgerAccountCategory
-import com.expensetracker.app.data.db.LedgerAccountEntity
-import com.expensetracker.app.data.db.LedgerSide
 import com.expensetracker.app.ExpenseTrackerApp
+import com.expensetracker.app.data.db.AccountEntity
+import com.expensetracker.app.data.db.ContactEntity
+import com.expensetracker.app.data.db.TransactionEntity
+import com.expensetracker.app.data.db.sectorLabel
 import com.expensetracker.app.diagnostics.CrashLog
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.TransactionKind
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
+import com.expensetracker.core.model.TransactionType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.time.LocalDate
-import java.time.ZoneId
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.YearMonth
 
-/**
- * Cash flow for the current month, across every account combined. Only Expense, Income and
- * Investment-Buy/Sell count: self-transfers, lending and loan disbursals move money between the
- * user's own pots rather than in or out of them, so counting them would inflate both sides.
- */
-data class CashFlow(
-    val incoming: Double = 0.0,
-    val outgoing: Double = 0.0,
-    val invested: Double = 0.0,
-) {
-    val left: Double get() = incoming - outgoing - invested
-}
-
-/** One sector's spend for the month. [label] is what the user sees — their own sector name when
- * they typed one, otherwise the built-in sector's name. */
-data class SectorSlice(
-    val label: String,
-    val amount: Double,
-    val category: Category,
-    val isCustom: Boolean,
+data class SectorBreakdown(
+    val sector: String,
+    val total: BigDecimal,
+    val share: Float,
 )
 
-/** One bank account's displayed balance: its anchored figure plus the transactions since. */
-data class AccountBalance(val label: String, val balance: Double)
+data class AccountBalance(
+    val account: AccountEntity,
+    val balance: BigDecimal,
+)
+
+data class DailyActivity(
+    val date: LocalDate,
+    val spent: BigDecimal,
+    val income: BigDecimal,
+    val invested: BigDecimal,
+    val transactions: List<TransactionEntity>,
+)
+
+data class MonthlyOverview(
+    val yearMonth: YearMonth,
+    val totalSpent: BigDecimal,
+    val totalIncome: BigDecimal,
+    val totalInvested: BigDecimal,
+    val netSurplus: BigDecimal,
+)
 
 data class DashboardUiState(
-    val accounts: List<AccountBalance> = emptyList(),
-    val totalBalance: Double = 0.0,
-    val cashOnHand: BigDecimal = BigDecimal.ZERO,
-    val cashFlow: CashFlow = CashFlow(),
-    val spendingBySector: List<SectorSlice> = emptyList(),
-) {
-    val monthTotalSpend: Double get() = spendingBySector.sumOf { it.amount }
-}
+    val selectedMonth: YearMonth = YearMonth.now(),
+    val selectedDay: LocalDate? = null,
+    val totalSpent: BigDecimal = BigDecimal.ZERO,
+    val totalIncome: BigDecimal = BigDecimal.ZERO,
+    val totalInvested: BigDecimal = BigDecimal.ZERO,
+    val netSurplus: BigDecimal = BigDecimal.ZERO,
+    val dailyMap: Map<LocalDate, DailyActivity> = emptyMap(),
+    val yearlyMonthlySnapshots: List<MonthlyOverview> = emptyList(),
+    val needsReviewCount: Int = 0,
+    val sectorBreakdown: List<SectorBreakdown> = emptyList(),
+    val accountBalances: List<AccountBalance> = emptyList(),
+    val contacts: List<ContactEntity> = emptyList(),
+    val recentTransactions: List<TransactionEntity> = emptyList(),
+    val dayTransactions: List<TransactionEntity> = emptyList(),
+    val setupDone: Boolean = true,
+)
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
 
-    // Plain MutableStateFlow fed by a supervised loop — never a combine().catch{}.stateIn()
-    // chain collected straight by Compose. An exception thrown while combine() restarts its
-    // upstreams escapes .catch{} and reaches collectAsState() as a fatal crash; the explicit
-    // try/catch below cannot be bypassed that way.
-    private val _uiState = MutableStateFlow(DashboardUiState())
-    val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
+    private val _selectedMonth = MutableStateFlow(YearMonth.now())
+    val selectedMonth: StateFlow<YearMonth> = _selectedMonth.asStateFlow()
 
-    init {
-        viewModelScope.launch { collectState() }
+    private val _selectedDay = MutableStateFlow<LocalDate?>(null)
+    val selectedDay: StateFlow<LocalDate?> = _selectedDay.asStateFlow()
+
+    private val dao = app.database.transactionDao()
+    private val accountDao = app.database.accountDao()
+    private val contactDao = app.database.contactDao()
+
+    private val monthTransactionsFlow = _selectedMonth.flatMapLatest { ym ->
+        val start = ym.atDay(1).atStartOfDay()
+        val end = ym.atEndOfMonth().atTime(LocalTime.MAX)
+        dao.observeBetween(start, end)
     }
 
-    private suspend fun collectState() {
-        while (true) {
-            try {
-                buildState().collect { _uiState.value = it }
-                return
-            } catch (c: CancellationException) {
-                throw c
-            } catch (e: Throwable) {
-                CrashLog.record(app, "DashboardViewModel.buildState", e)
-                _uiState.value = DashboardUiState()
-                delay(1000)
-            }
-        }
+    private val yearTransactionsFlow = _selectedMonth.flatMapLatest { ym ->
+        val start = LocalDate.of(ym.year, 1, 1).atStartOfDay()
+        val end = LocalDate.of(ym.year, 12, 31).atTime(LocalTime.MAX)
+        dao.observeBetween(start, end)
     }
 
-    fun setCashOnHand(amount: BigDecimal) {
-        viewModelScope.launch {
-            runCatching {
-                val dao = app.database.ledgerAccountDao()
-                val existing = dao.getCashBucket()
-                dao.upsert(
-                    (existing ?: LedgerAccountEntity(
-                        id = "cash-on-hand",
-                        name = "Cash on hand",
-                        side = LedgerSide.ASSET,
-                        category = LedgerAccountCategory.CASH,
-                        balance = BigDecimal.ZERO,
-                    )).copy(balance = amount),
+    val uiState: StateFlow<DashboardUiState> = combine(
+        _selectedMonth,
+        _selectedDay,
+        monthTransactionsFlow,
+        yearTransactionsFlow,
+        dao.observeNeedsReviewCount(),
+        accountDao.observeAll(),
+        accountDao.observeBalanceDeltas(),
+        contactDao.observeAll(),
+    ) { values ->
+        val ym = values[0] as YearMonth
+        val pickedDay = values[1] as LocalDate?
+        @Suppress("UNCHECKED_CAST")
+        val transactions = values[2] as List<TransactionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val yearTxns = values[3] as List<TransactionEntity>
+        val reviewCount = values[4] as Int
+        @Suppress("UNCHECKED_CAST")
+        val accounts = values[5] as List<AccountEntity>
+        @Suppress("UNCHECKED_CAST")
+        val deltas = values[6] as List<com.expensetracker.app.data.db.AccountDelta>
+        @Suppress("UNCHECKED_CAST")
+        val contacts = values[7] as List<ContactEntity>
+
+        val spent = transactions
+            .filter { it.kind == TransactionKind.EXPENSE }
+            .mapNotNull { it.amount }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+        val income = transactions
+            .filter { it.kind == TransactionKind.INCOME }
+            .mapNotNull { it.amount }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+        val invested = transactions
+            .filter { it.kind == TransactionKind.INVESTMENT_BUY }
+            .mapNotNull { it.amount }
+            .fold(BigDecimal.ZERO, BigDecimal::add)
+        val net = income - spent - invested
+
+        val bySector = transactions
+            .filter { it.kind == TransactionKind.EXPENSE && it.amount != null }
+            .groupBy { it.sectorLabel }
+            .mapValues { (_, list) -> list.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add) }
+            .entries
+            .sortedByDescending { it.value }
+            .map { (sector, total) ->
+                SectorBreakdown(
+                    sector = sector,
+                    total = total,
+                    share = if (spent > BigDecimal.ZERO) (total.toFloat() / spent.toFloat()).coerceIn(0f, 1f) else 0f,
                 )
-            }.onFailure { CrashLog.record(app, "DashboardViewModel.setCashOnHand", it) }
+            }
+
+        val dailyMap = transactions
+            .groupBy { it.transactionDateTime.toLocalDate() }
+            .mapValues { (date, list) ->
+                val daySpent = list.filter { it.kind == TransactionKind.EXPENSE }.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add)
+                val dayInc = list.filter { it.kind == TransactionKind.INCOME }.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add)
+                val dayInv = list.filter { it.kind == TransactionKind.INVESTMENT_BUY }.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add)
+                DailyActivity(date, daySpent, dayInc, dayInv, list)
+            }
+
+        val yearByMonth = yearTxns.groupBy { YearMonth.from(it.transactionDateTime) }
+        val yearlySnapshots = (1..12).map { m ->
+            val mYm = YearMonth.of(ym.year, m)
+            val mList = yearByMonth[mYm].orEmpty()
+            val mSpent = mList.filter { it.kind == TransactionKind.EXPENSE }.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add)
+            val mInc = mList.filter { it.kind == TransactionKind.INCOME }.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add)
+            val mInv = mList.filter { it.kind == TransactionKind.INVESTMENT_BUY }.mapNotNull { it.amount }.fold(BigDecimal.ZERO, BigDecimal::add)
+            MonthlyOverview(
+                yearMonth = mYm,
+                totalSpent = mSpent,
+                totalIncome = mInc,
+                totalInvested = mInv,
+                netSurplus = mInc - mSpent - mInv,
+            )
         }
+
+        val deltaByAccount = deltas.associate { it.accountId to BigDecimal.valueOf(it.delta) }
+        val balances = accounts.map { account ->
+            AccountBalance(account, (account.latestBalance ?: BigDecimal.ZERO) + (deltaByAccount[account.id] ?: BigDecimal.ZERO))
+        }
+
+        val activeDay = pickedDay?.takeIf { YearMonth.from(it) == ym }
+        val dayTxns = if (activeDay != null) dailyMap[activeDay]?.transactions.orEmpty() else emptyList()
+
+        DashboardUiState(
+            selectedMonth = ym,
+            selectedDay = activeDay,
+            totalSpent = spent,
+            totalIncome = income,
+            totalInvested = invested,
+            netSurplus = net,
+            dailyMap = dailyMap,
+            yearlyMonthlySnapshots = yearlySnapshots,
+            needsReviewCount = reviewCount,
+            sectorBreakdown = bySector,
+            accountBalances = balances,
+            contacts = contacts,
+            recentTransactions = transactions.take(8),
+            dayTransactions = dayTxns,
+            setupDone = true,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
+
+    fun previousMonth() {
+        _selectedMonth.value = _selectedMonth.value.minusMonths(1)
+        _selectedDay.value = null
     }
 
-    /** Sectors the user has invented, offered alongside the built-in ones in manual entry. */
-    val customCategories: StateFlow<List<String>> =
-        app.database.customCategoryDao().observeAll()
-            .map { list -> list.map { it.name } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun nextMonth() {
+        _selectedMonth.value = _selectedMonth.value.plusMonths(1)
+        _selectedDay.value = null
+    }
 
-    fun addManualTransaction(
+    fun selectMonth(yearMonth: YearMonth) {
+        _selectedMonth.value = yearMonth
+        _selectedDay.value = null
+    }
+
+    fun selectDay(date: LocalDate?) {
+        _selectedDay.value = if (_selectedDay.value == date) null else date
+    }
+
+    fun addManualEntry(
         amount: BigDecimal,
-        kind: TransactionKind,
+        isCredit: Boolean,
+        merchant: String,
         category: Category,
-        customCategory: String?,
-        merchant: String?,
-        note: String?,
+        accountId: String?,
+        notes: String?,
+        date: LocalDate,
     ) {
         viewModelScope.launch {
             runCatching {
-                app.transactionRepository.recordManualTransaction(
-                    context = app,
+                app.transactionRepository.addManualTransaction(
                     amount = amount,
-                    kind = kind,
-                    category = category,
-                    customCategory = customCategory,
+                    type = if (isCredit) TransactionType.CREDIT else TransactionType.DEBIT,
+                    kind = if (isCredit) TransactionKind.INCOME else TransactionKind.EXPENSE,
                     merchant = merchant,
-                    note = note,
+                    category = category,
+                    accountId = accountId,
+                    notes = notes,
+                    dateTime = LocalDateTime.of(date, LocalTime.now()),
                 )
-            }.onFailure { CrashLog.record(app, "addManualTransaction", it) }
+            }.onFailure { CrashLog.record(app, "addManualEntry", it) }
         }
-    }
-
-    private fun buildState(): Flow<DashboardUiState> {
-        val (start, end) = monthRange(LocalDate.now())
-        return combine(
-            app.database.accountDao().observeAll(),
-            app.database.transactionDao().observeSectorSpend(start, end),
-            app.database.transactionDao().observeTotalsByKind(start, end),
-            app.database.ledgerAccountDao().observeAll(),
-            app.database.accountDao().observeBalanceDeltas(),
-        ) { accounts, sectorSpend, kindTotals, ledgerAccounts, deltas ->
-            val totals = kindTotals.associate { it.kind to it.total }
-            val invested = (totals[TransactionKind.INVESTMENT_BUY] ?: 0.0) -
-                (totals[TransactionKind.INVESTMENT_SELL] ?: 0.0)
-
-            // Anchored bank figure plus everything since it — see AccountEntity for why the
-            // reported balance alone isn't enough.
-            val deltaByAccount = deltas.associate { it.accountId to it.delta }
-            val accountBalances = accounts.map {
-                AccountBalance(
-                    label = "${it.bankLabel} ••${it.lastFourDigits ?: "----"}",
-                    balance = (it.latestBalance?.toDouble() ?: 0.0) + (deltaByAccount[it.id] ?: 0.0),
-                )
-            }
-
-            DashboardUiState(
-                accounts = accountBalances,
-                totalBalance = accountBalances.sumOf { it.balance },
-                cashOnHand = ledgerAccounts
-                    .firstOrNull { it.category == LedgerAccountCategory.CASH }?.balance ?: BigDecimal.ZERO,
-                cashFlow = CashFlow(
-                    incoming = totals[TransactionKind.INCOME] ?: 0.0,
-                    // Spending from either pot counts as going out; the excluded kinds
-                    // (self-transfer, lending, loan draws) are simply never read here.
-                    outgoing = (totals[TransactionKind.EXPENSE] ?: 0.0) +
-                        (totals[TransactionKind.CASH_SPEND] ?: 0.0),
-                    invested = invested,
-                ),
-                // Grouped by what's displayed, so two rows that show the same sector name (a
-                // built-in and a custom one) never appear as separate slices.
-                spendingBySector = sectorSpend
-                    .filter { it.total > 0.0 }
-                    .map {
-                        val custom = it.customCategory?.takeIf { name -> name.isNotBlank() }
-                        SectorSlice(
-                            label = custom ?: it.category.displayName,
-                            amount = it.total,
-                            category = it.category,
-                            isCustom = custom != null,
-                        )
-                    }
-                    .groupBy { it.label }
-                    .map { (label, slices) ->
-                        slices.first().copy(label = label, amount = slices.sumOf { s -> s.amount })
-                    }
-                    .sortedByDescending { it.amount },
-            )
-        }
-    }
-
-    private fun monthRange(anyDayInMonth: LocalDate): Pair<Long, Long> {
-        val zone = ZoneId.systemDefault()
-        val start = anyDayInMonth.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = anyDayInMonth.withDayOfMonth(anyDayInMonth.lengthOfMonth()).atTime(23, 59, 59)
-            .atZone(zone).toInstant().toEpochMilli()
-        return start to end
     }
 }

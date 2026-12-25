@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,10 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -58,18 +54,12 @@ fun SettingsScreen(
     val threshold by viewModel.largeTransactionThreshold.collectAsState()
     val weeklySummaryEnabled by viewModel.weeklySummaryEnabled.collectAsState()
     val encryptedBackupEnabled by viewModel.encryptedBackupEnabled.collectAsState()
-    val keywordRules by viewModel.keywordRules.collectAsState()
     val budgets by viewModel.budgets.collectAsState()
 
-    LazyColumn(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { SectionTitle("Accounts & money") }
-        item {
-            TextButton(onClick = onOpenSetup) {
-                Text("Cash, loans, assets & friends setup")
-            }
-        }
-
-        item { HorizontalDivider() }
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
         item { SectionTitle("Automatic capture") }
         item {
             val screenReaderOn = isPaymentScreenReaderEnabled(context)
@@ -196,18 +186,6 @@ fun SettingsScreen(
         }
 
         item { HorizontalDivider() }
-        item { SectionTitle("Merchant keyword rules") }
-        item { AddKeywordRuleRow(onAdd = viewModel::addOrUpdateKeywordRule) }
-        items(keywordRules, key = { it.keyword }) { rule ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${rule.keyword} → ${rule.category.displayName}")
-                IconButton(onClick = { viewModel.removeKeywordRule(rule.keyword) }) {
-                    Text("✕")
-                }
-            }
-        }
-
-        item { HorizontalDivider() }
         item { SectionTitle("Export") }
         item {
             var monthText by remember { mutableStateOf(YearMonth.now().toString()) }
@@ -276,50 +254,12 @@ private fun SectionTitle(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 }
 
-@Composable
-private fun AddKeywordRuleRow(onAdd: (String, Category) -> Unit) {
-    var keyword by remember { mutableStateOf("") }
-    var expanded by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(Category.MISCELLANEOUS) }
-
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = keyword,
-            onValueChange = { keyword = it },
-            label = { Text("Keyword") },
-            modifier = Modifier,
-        )
-        Box {
-            TextButton(onClick = { expanded = true }) { Text(selected.displayName) }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                Category.entries.filter { it != Category.UNCATEGORIZED }.forEach { category ->
-                    DropdownMenuItem(text = { Text(category.displayName) }, onClick = {
-                        selected = category
-                        expanded = false
-                    })
-                }
-            }
-        }
-        TextButton(onClick = {
-            if (keyword.isNotBlank()) {
-                onAdd(keyword, selected)
-                keyword = ""
-            }
-        }) { Text("Add") }
-    }
-}
-
 private fun String.toBigDecimalOrNull(): BigDecimal? = try {
     BigDecimal(this)
 } catch (_: NumberFormatException) {
     null
 }
 
-/**
- * The backup panel. Its job is to make the state of backups *visible* rather than assumed —
- * "Last backed up" is the whole point, because a backup you believe in and that isn't running is
- * worse than none.
- */
 @Composable
 private fun BackupSection(
     status: BackupStatus,
@@ -358,8 +298,6 @@ private fun BackupSection(
             fontWeight = FontWeight.Bold,
         )
 
-        // Shown only when it is actually useful: a stale "last attempt" line beside a recent
-        // success is noise, but an attempt *after* the last success means something is failing.
         val attempt = status.lastAttemptMillis
         if (attempt != null && (status.lastSuccessMillis == null || attempt > status.lastSuccessMillis)) {
             Text(
@@ -394,15 +332,13 @@ private fun BackupSection(
         Text(
             "The backup lives in a hidden folder in your Drive that only this app can see — it " +
                 "won't show up among your files. It contains everything, original bank " +
-                    "messages included, so a restore brings back the full record.",
+                "messages included, so a restore brings back the full record.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
-/** "3 minutes ago" beats a timestamp here: the question being asked is "is this working *now*",
- * and a date needs mental arithmetic to answer it. */
 private fun formatBackupTime(millis: Long?): String {
     if (millis == null) return "never"
     val elapsed = System.currentTimeMillis() - millis
