@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +50,7 @@ import com.expensetracker.app.data.db.DebtHolder
 import com.expensetracker.app.data.db.FamilyDebtEntity
 import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
+import com.expensetracker.app.data.db.SisterExpenseEntity
 import com.expensetracker.app.data.db.LenderType
 import com.expensetracker.app.data.db.annualRatePercent
 import com.expensetracker.app.data.db.resolvedDueDate
@@ -144,7 +146,7 @@ fun FamilyScreen(
             Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Sister") })
         }
 
-        if (selectedTab in 0..2) {
+        run {
             val holder = DebtHolder.entries[selectedTab]
             val summary = state.holderSummaries.firstOrNull { it.holder == holder }
 
@@ -180,6 +182,15 @@ fun FamilyScreen(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
+                            // What these debts demand every month regardless of any plan: the
+                            // instalments where there are any, the interest where there are not.
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Minimum Every Month")
+                                Text(
+                                    inr.format(summary?.monthlyPayment ?: BigDecimal.ZERO),
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                             HorizontalDivider()
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Total Payable Today", fontWeight = FontWeight.Bold)
@@ -191,6 +202,20 @@ fun FamilyScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // How the recommended plan treats this person in particular. The plan is run
+                // across the whole family, so without this a person can see what they owe but
+                // never what is being done about it.
+                state.comparison?.let { comparison ->
+                    item {
+                        PersonPlanCard(
+                            holder = holder,
+                            summary = summary,
+                            comparison = comparison,
+                            inr = inr,
+                        )
                     }
                 }
 
@@ -278,78 +303,15 @@ fun FamilyScreen(
                         }
                     }
                 }
-            }
-        } else {
-            // Sister's Exam Preparation Expenses Tab
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item {
-                    Card(shape = RoundedCornerShape(16.dp)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "Sister's Exam Preparation",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Button(onClick = { showAddSisterExpense = true }) { Text("+ Add Expense") }
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("This Month Total")
-                                Text(
-                                    inr.format(state.sisterThisMonthTotal),
-                                    fontWeight = FontWeight.Bold,
-                                    color = Credit,
-                                )
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("All-Time Exam Support")
-                                Text(inr.format(state.sisterAllTimeTotal), fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
 
-                if (state.sisterExpenses.isEmpty()) {
-                    item {
-                        Text(
-                            "No exam preparation expenses logged yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    items(state.sisterExpenses, key = { it.id }) { exp ->
-                        Card(shape = RoundedCornerShape(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(exp.title, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        exp.date.format(dateFormatter) + (exp.notes?.let { " • $it" } ?: ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(inr.format(exp.amount), fontWeight = FontWeight.Bold)
-                                    TextButton(onClick = { viewModel.deleteSisterExpense(exp) }) {
-                                        Text("Remove", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if (selectedTab == SISTER_TAB) {
+                    sisterExpenseSection(
+                        state = state,
+                        inr = inr,
+                        dateFormatter = dateFormatter,
+                        onAdd = { showAddSisterExpense = true },
+                        onRemove = viewModel::deleteSisterExpense,
+                    )
                 }
             }
         }
@@ -1120,6 +1082,9 @@ private fun MonthByMonthDialog(
     )
 }
 
+/** The Sister tab. Her debts are listed like anyone else's; her exam expenses follow them. */
+private const val SISTER_TAB = 3
+
 /** How many months the table draws at once. Not a limit on how long a plan may be. */
 private const val MAX_TABLE_MONTHS = 60
 
@@ -1422,3 +1387,179 @@ private fun WhatIfDialog(
 /** Slider positions snapped to a round rupee figure, because ₹4,837 a month is not a plan. */
 private fun Float.toBigDecimalRounded(step: Int): BigDecimal =
     BigDecimal((this / step).toInt().toLong() * step.toLong())
+
+
+/**
+ * Her exam expenses, as a section of her own tab rather than instead of it.
+ *
+ * Before this the Sister tab showed these and nothing else, so a debt entered against her was
+ * invisible: it counted towards the family total at the top and appeared on no tab. She can
+ * have both, so both are here.
+ */
+private fun LazyListScope.sisterExpenseSection(
+    state: FamilyUiState,
+    inr: NumberFormat,
+    dateFormatter: DateTimeFormatter,
+    onAdd: () -> Unit,
+    onRemove: (SisterExpenseEntity) -> Unit,
+) {
+        item {
+            Card(shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Sister's Exam Preparation",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Button(onClick = { onAdd() }) { Text("+ Add Expense") }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("This Month Total")
+                        Text(
+                            inr.format(state.sisterThisMonthTotal),
+                            fontWeight = FontWeight.Bold,
+                            color = Credit,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("All-Time Exam Support")
+                        Text(inr.format(state.sisterAllTimeTotal), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (state.sisterExpenses.isEmpty()) {
+            item {
+                Text(
+                    "No exam preparation expenses logged yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            items(state.sisterExpenses, key = { it.id }) { exp ->
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(exp.title, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                exp.date.format(dateFormatter) + (exp.notes?.let { " • $it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(inr.format(exp.amount), fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { onRemove(exp) }) {
+                                Text("Remove", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+}
+/**
+ * What the recommended plan means for one person.
+ *
+ * The plan is worked out across the whole family, so a tab that showed only what someone owes
+ * would answer half the question. This answers the other half: what comes out each month for
+ * their debts, which of them the plan clears and when, how much of the interest bill is theirs,
+ * and whether any of their debts is flagged.
+ */
+@Composable
+private fun PersonPlanCard(
+    holder: DebtHolder,
+    summary: HolderDebtSummary?,
+    comparison: DebtPlanComparison,
+    inr: NumberFormat,
+) {
+    val owner = holder.toOwner()
+    val plan = comparison.cheapest.outcome.plan
+    val theirs = plan.cleared.filter { it.owner == owner }
+    val theirInterest = plan.interestByOwner[owner] ?: BigDecimal.ZERO
+    val theirIds = comparison.debtOwners.filterValues { it == owner }.keys
+    val theirFlags = comparison.flaggedDebts.filter { it.debtId in theirIds }
+    val stillOwed = (summary?.totalPayableNow ?: BigDecimal.ZERO)
+
+    if (stillOwed <= BigDecimal.ZERO && theirs.isEmpty()) return
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Under the ${comparison.cheapest.outcome.strategy.label.lowercase()} plan",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Goes out each month", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    inr.format(summary?.monthlyPayment ?: BigDecimal.ZERO),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Interest paid on these debts", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    inr.format(theirInterest),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            if (theirs.isEmpty()) {
+                Text(
+                    "None of ${holder.displayName}'s debts clear inside the plan at this surplus.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                HorizontalDivider()
+                theirs.forEach { step ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            step.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "clear by ${monthText(step.month)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Credit,
+                        )
+                    }
+                }
+            }
+
+            if (theirFlags.isNotEmpty()) {
+                HorizontalDivider()
+                theirFlags.forEach { ratio ->
+                    Text(
+                        "${ratio.debtName}: ${percent(ratio.accruedRatio)} of what was borrowed has " +
+                            "already gone on interest, ${percent(ratio.projectedRatio)} more to come " +
+                            "on minimums only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = bandColor(ratio.worstBand),
+                    )
+                }
+            }
+        }
+    }
+}
