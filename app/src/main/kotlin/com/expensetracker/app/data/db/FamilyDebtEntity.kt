@@ -53,6 +53,18 @@ data class DebtValuation(
     val elapsedDays: Long,
 )
 
+/**
+ * The debt's rate as a plain annual percentage, whichever way it was entered.
+ *
+ * "1.5 rupees per 100 per month" is how these loans are quoted locally, and it is 18% a year —
+ * a number worth seeing written down, because it is far higher than it sounds when quoted the
+ * other way.
+ */
+fun FamilyDebtEntity.annualRatePercent(): Double = when (rateMode) {
+    InterestRateMode.ANNUAL_PERCENT -> rateValue.toDouble()
+    InterestRateMode.MONTHLY_RUPEES_PER_HUNDRED -> rateValue.toDouble() * 12.0
+}
+
 fun FamilyDebtEntity.evaluateAsOf(asOf: LocalDate = LocalDate.now()): DebtValuation {
     val activePrincipal = (principalAmount - repaidAmount).coerceAtLeast(BigDecimal.ZERO)
     if (isSettled || activePrincipal <= BigDecimal.ZERO) {
