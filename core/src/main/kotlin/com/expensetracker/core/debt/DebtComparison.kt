@@ -60,7 +60,13 @@ data class DebtPlanComparison(
     val debtNames: Map<String, String>,
     val debtOwners: Map<String, DebtOwner>,
     val whatIf: WhatIf,
+    /** The bands the ratios were flagged against, carried so a chart can draw the same lines
+     * rather than re-reading Settings and risking a different answer. */
+    val thresholds: RatioThresholds,
 ) {
+    val amberThreshold: Double get() = thresholds.amber
+    val redThreshold: Double get() = thresholds.red
+
     /** True when there is nothing to trade off, which is worth saying out loud. */
     val cheapestIsAlsoSafest: Boolean
         get() = cheapest.outcome.strategy == safest.outcome.strategy
@@ -166,6 +172,7 @@ object DebtPlanComparer {
             debtNames = debts.associate { it.id to it.name },
             debtOwners = debts.associate { it.id to it.owner },
             whatIf = whatIf,
+            thresholds = thresholds,
         )
     }
 

@@ -84,6 +84,7 @@ fun FamilyScreen(
     var showAddSisterExpense by remember { mutableStateOf(false) }
     var showAllPlans by remember { mutableStateOf(false) }
     var showWhatIf by remember { mutableStateOf(false) }
+    var showCharts by remember { mutableStateOf(false) }
     val ratiosById = remember(state.comparison) {
         state.comparison?.ratios.orEmpty().associateBy { it.debtId }
     }
@@ -132,6 +133,7 @@ fun FamilyScreen(
                 onOpenIncomePlan = onOpenIncomePlan,
                 onOpenPlans = { showAllPlans = true },
                 onOpenWhatIf = { showWhatIf = true },
+                onOpenCharts = { showCharts = true },
             )
         }
 
@@ -350,6 +352,12 @@ fun FamilyScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showCharts) {
+        state.comparison?.let { comparison ->
+            DebtChartsDialog(comparison, inr) { showCharts = false }
         }
     }
 
@@ -775,6 +783,7 @@ private fun PlanPicksCard(
     onOpenIncomePlan: () -> Unit,
     onOpenPlans: () -> Unit,
     onOpenWhatIf: () -> Unit,
+    onOpenCharts: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showTable by remember { mutableStateOf(false) }
@@ -946,6 +955,7 @@ private fun PlanPicksCard(
                     Text(if (expanded) "Less" else "More detail")
                 }
                 TextButton(onClick = onOpenPlans) { Text("All plans") }
+                TextButton(onClick = onOpenCharts) { Text("Charts") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = onOpenWhatIf) { Text("What if…") }
