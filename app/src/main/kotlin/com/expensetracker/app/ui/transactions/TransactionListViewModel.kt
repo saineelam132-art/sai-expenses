@@ -179,7 +179,7 @@ class TransactionListViewModel(private val app: ExpenseTrackerApp) : ViewModel()
         participants: List<GroupSplitParticipant>,
     ) {
         viewModelScope.launch {
-            runCatching { app.transactionRepository.splitTransaction(transaction, myShare, participants) }
+            runCatching { app.transactionRepository.splitTransaction(app, transaction, myShare, participants) }
                 .onFailure { CrashLog.record(app, "splitTransaction", it) }
         }
     }

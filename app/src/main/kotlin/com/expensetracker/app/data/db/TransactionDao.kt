@@ -25,6 +25,11 @@ interface TransactionDao {
     @Delete
     suspend fun delete(transaction: TransactionEntity)
 
+    /** Every row written under a reference prefix — used to find the LENT rows a split created,
+     * so re-splitting a transaction can undo the previous split precisely instead of stacking. */
+    @Query("SELECT * FROM transactions WHERE referenceId LIKE :prefix || '%'")
+    suspend fun findByReferencePrefix(prefix: String): List<TransactionEntity>
+
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: Long)
 

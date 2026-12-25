@@ -1,6 +1,7 @@
 package com.expensetracker.app.capture
 
 import android.content.Context
+import android.util.Log
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.backup.BackupWorker
 import com.expensetracker.app.capture.screen.ScreenCaptureCoordinator
@@ -76,7 +77,13 @@ object TransactionCaptureProcessor {
             if (alreadyStored != null) {
                 app.transactionRepository.mergeSignalIntoExisting(context, alreadyStored, reconciled)
                 // Deliberately no notification and no budget check: the first signal already
-                // fired both, and this is the same payment, not a new one.
+                // fired both, and this is the same payment, not a new one. Logged all the same,
+                // because "no notification appeared" and "the app decided this was a duplicate"
+                // look identical from the outside, and the second is worth being able to see.
+                Log.d(
+                    TransactionNotifier.LOG_TAG,
+                    "merged into existing txn #${alreadyStored.id}; no new alert (same payment)",
+                )
                 BackupWorker.scheduleAfterChange(context)
                 return
             }

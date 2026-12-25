@@ -3,11 +3,13 @@ package com.expensetracker.app.data.repository
 import android.content.Context
 import com.expensetracker.app.accounting.LedgerPostingEngine
 import com.expensetracker.app.accounting.TypeInferenceEngine
-import com.expensetracker.app.backup.BackupWorker
 import com.expensetracker.app.data.GroupSplitParticipant
+import com.expensetracker.app.backup.BackupWorker
 import com.expensetracker.app.data.db.AccountDao
 import com.expensetracker.app.data.db.AccountEntity
 import com.expensetracker.app.data.db.CustomCategoryDao
+import com.expensetracker.app.data.db.ContactDao
+import com.expensetracker.app.data.db.ContactEntity
 import com.expensetracker.app.data.db.CustomCategoryEntity
 import com.expensetracker.app.data.db.TransactionDao
 import com.expensetracker.app.data.db.TransactionEntity
@@ -23,6 +25,7 @@ import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.UUID
 
 class TransactionRepository(
     private val transactionDao: TransactionDao,
@@ -31,6 +34,7 @@ class TransactionRepository(
     private val typeInferenceEngine: TypeInferenceEngine,
     private val ledgerPostingEngine: LedgerPostingEngine,
     private val customCategoryDao: CustomCategoryDao,
+    private val contactDao: ContactDao,
 ) {
     /**
      * Queues a Drive backup after a write that changed the ledger.
@@ -408,16 +412,98 @@ class TransactionRepository(
     }
 
     suspend fun splitTransaction(
+        context: Context,
         transaction: TransactionEntity,
         myShare: BigDecimal,
         participants: List<GroupSplitParticipant>,
     ) {
+        // Replace any previous split of this transaction before writing a new one, so re-splitting
+        // corrects the balances instead of stacking a second set on top of the first.
+        clearSplitOf(context, transaction)
+
+        for (participant in participants) {
+            val name = participant.name.trim()
+            if (name.isEmpty() || participant.shareAmount <= BigDecimal.ZERO) continue
+
+            val contact = resolveOrCreateContact(participant.friendId, name)
+            val reference = "${SPLIT_REFERENCE_PREFIX}${transaction.id}:${contact.id}"
+
+            // A LENT row, exactly as if the share had been logged by hand. That is the whole fix:
+            // the previous version only appended a note, so the ledger never moved and the Friends
+            // screen kept saying "Settled up". Going through a real transaction rather than
+            // poking the balance directly means the posting engine, the Friends screen and the
+            // balance sheet all pick it up with no special cases, and it reverses cleanly.
+            val share = TransactionEntity(
+                amount = participant.shareAmount,
+                type = TransactionType.DEBIT,
+                merchant = name,
+                category = Category.UNCATEGORIZED,
+                categoryConfident = true,
+                transactionDateTime = transaction.transactionDateTime,
+                availableBalance = null,
+                accountId = null,
+                referenceId = reference,
+                sourceLabel = SPLIT_SOURCE,
+                rawMessage = "Split of \"${transaction.merchant ?: "a transaction"}\" with $name",
+                parseConfidence = ParseConfidence.HIGH,
+                needsReview = false,
+                isLargeTransaction = false,
+                userReviewed = true,
+                kind = TransactionKind.LENT,
+                kindConfident = true,
+                linkedContactId = contact.id,
+            )
+            val saved = share.copy(id = transactionDao.insert(share))
+            ledgerPostingEngine.post(context, saved)
+        }
+
         val summary = participants.joinToString(", ") { "${it.name}: ₹${it.shareAmount}" }
         val updatedNotes = listOfNotNull(
             transaction.notes,
             "My share: ₹$myShare | Split ($summary)",
         ).joinToString(" | ")
         transactionDao.update(transaction.copy(notes = updatedNotes))
+        requestBackup(context)
+    }
+
+    /**
+     * Removes the LENT rows a previous split of [transaction] created, reversing each one's
+     * ledger posting first so no receivable is left stranded behind a deleted row.
+     */
+    private suspend fun clearSplitOf(context: Context, transaction: TransactionEntity) {
+        transactionDao.findByReferencePrefix("$SPLIT_REFERENCE_PREFIX${transaction.id}:").forEach { old ->
+            ledgerPostingEngine.reverse(context, old)
+            transactionDao.deleteById(old.id)
+        }
+    }
+
+    /**
+     * The contact a split share belongs to, creating one if this is a name the user has not
+     * recorded as a Friend before.
+     *
+     * Creating rather than skipping is deliberate: the user typed a person's name into a split
+     * dialog, which is a clear statement that this person owes them money. Refusing to track it
+     * because they had not separately added that person under Friends first is exactly the
+     * nothing-happened behaviour being fixed here.
+     */
+    private suspend fun resolveOrCreateContact(friendId: String?, name: String): ContactEntity {
+        friendId?.let { id -> contactDao.getById(id)?.let { return it } }
+
+        val normalized = CategoryEngine.normalize(name)
+        val existing = contactDao.getAllOnce().firstOrNull { contact ->
+            CategoryEngine.normalize(contact.name) == normalized
+        }
+        if (existing != null) return existing
+
+        val created = ContactEntity(
+            id = "contact-${UUID.randomUUID()}",
+            name = name,
+            // Seeds payee auto-matching, so a later UPI payment to this person is recognised as
+            // theirs without the user linking it by hand.
+            knownIdentifiers = normalized.orEmpty(),
+        )
+        contactDao.upsert(created)
+        return created
     }
 
     private fun accountIdFor(parsed: ParsedTransaction): String? {
@@ -430,6 +516,13 @@ class TransactionRepository(
 
     private companion object {
         const val MANUAL_SOURCE = "Manual"
+
+        /** Source label on the LENT rows a split creates, so they are identifiable as such. */
+        const val SPLIT_SOURCE = "Split"
+
+        /** Reference prefix on those rows: "split:<parentTransactionId>:<contactId>". Lets a
+         * re-split find and undo the previous one precisely. */
+        const val SPLIT_REFERENCE_PREFIX = "split:"
         const val UPI_APP_SOURCE = "UPI App"
 
         val CONFIDENCE_RANK = mapOf(

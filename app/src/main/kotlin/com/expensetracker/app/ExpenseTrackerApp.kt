@@ -94,6 +94,7 @@ class ExpenseTrackerApp : Application() {
             typeInferenceEngine,
             ledgerPostingEngine,
             database.customCategoryDao(),
+            database.contactDao(),
         )
 
         // Built after the database, read by BackupWorker, and touching nothing in the capture

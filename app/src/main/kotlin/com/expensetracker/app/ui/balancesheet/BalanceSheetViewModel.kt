@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.data.db.LedgerSide
+import com.expensetracker.app.data.db.evaluateAsOf
 import com.expensetracker.app.diagnostics.CrashLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.time.LocalDate
 
 data class BalanceSheetRow(val name: String, val balance: Double)
 
@@ -56,7 +59,8 @@ class BalanceSheetViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         app.database.accountDao().observeAll(),
         app.database.ledgerAccountDao().observeAll(),
         app.database.accountDao().observeBalanceDeltas(),
-    ) { bankAccounts, ledgerAccounts, deltas ->
+        app.database.familyDao().observeAllDebts(),
+    ) { bankAccounts, ledgerAccounts, deltas, familyDebts ->
         // A bank balance is the last figure the bank itself reported plus every transaction since
         // (see AccountEntity) — without that addition, an account whose bank omits balances on
         // debits would sit frozen here while its transactions piled up. Everything else comes
@@ -72,9 +76,30 @@ class BalanceSheetViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         }
         val ledgerAssetRows = ledgerAccounts.filter { it.side == LedgerSide.ASSET }
             .map { BalanceSheetRow(it.name, it.balance.toDouble()) }
-        val liabilityRows = ledgerAccounts.filter { it.side == LedgerSide.LIABILITY }
+        val ledgerLiabilityRows = ledgerAccounts.filter { it.side == LedgerSide.LIABILITY }
             .map { BalanceSheetRow(it.name, it.balance.toDouble()) }
 
+        // Family debts are money owed, exactly like a loan or a friend payable, so they belong in
+        // this total — they were simply never reaching it, because they live in their own table
+        // rather than in ledger_accounts and nothing here read it.
+        //
+        // Valued at what would have to be paid today (remaining principal plus interest accrued
+        // since the start date), not at the original principal: an interest-bearing debt that
+        // sits on the balance sheet at its face value understates what is actually owed, and for
+        // a "vaddi" rate of 2 per 100 per month it understates it badly within a year.
+        val today = LocalDate.now()
+        val familyLiabilityRows = familyDebts
+            .filterNot { it.isSettled }
+            .map { debt -> debt to debt.evaluateAsOf(today) }
+            .filter { (_, valuation) -> valuation.totalPayableToday > BigDecimal.ZERO }
+            .map { (debt, valuation) ->
+                BalanceSheetRow(
+                    "${debt.lenderName} — ${debt.holder.displayName}",
+                    valuation.totalPayableToday.toDouble(),
+                )
+            }
+
+        val liabilityRows = ledgerLiabilityRows + familyLiabilityRows
         val assets = bankAssetRows + ledgerAssetRows
         val assetTotal = assets.sumOf { it.balance }
         val liabilityTotal = liabilityRows.sumOf { it.balance }
@@ -84,7 +109,8 @@ class BalanceSheetViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         Log.d(
             LOG_TAG,
             "assets=$assetTotal (${bankAssetRows.size} bank + ${ledgerAssetRows.size} ledger) " +
-                "liabilities=$liabilityTotal (${liabilityRows.size} rows) " +
+                "liabilities=$liabilityTotal (${ledgerLiabilityRows.size} ledger + " +
+                "${familyLiabilityRows.size} family) " +
                 "netWorth=${assetTotal - liabilityTotal} | " +
                 "bank=${bankAssetRows.joinToString { "${it.name}:${it.balance}" }} | " +
                 "ledger=${(ledgerAssetRows + liabilityRows).joinToString { "${it.name}:${it.balance}" }}",
