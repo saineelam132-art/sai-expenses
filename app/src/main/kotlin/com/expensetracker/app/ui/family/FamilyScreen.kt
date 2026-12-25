@@ -60,6 +60,7 @@ import com.expensetracker.app.ui.theme.Credit
 import com.expensetracker.core.debt.DebtPlanComparison
 import com.expensetracker.core.debt.PayoffPlan
 import com.expensetracker.core.debt.PlanPick
+import com.expensetracker.core.debt.PlanWeights
 import com.expensetracker.core.debt.RatioBand
 import com.expensetracker.core.debt.WhatIf
 import java.math.BigDecimal
@@ -87,6 +88,7 @@ fun FamilyScreen(
     var showAllPlans by remember { mutableStateOf(false) }
     var showWhatIf by remember { mutableStateOf(false) }
     var showCharts by remember { mutableStateOf(false) }
+    var showWeights by remember { mutableStateOf(false) }
     val ratiosById = remember(state.comparison) {
         state.comparison?.ratios.orEmpty().associateBy { it.debtId }
     }
@@ -136,6 +138,7 @@ fun FamilyScreen(
                 onOpenPlans = { showAllPlans = true },
                 onOpenWhatIf = { showWhatIf = true },
                 onOpenCharts = { showCharts = true },
+                onOpenWeights = { showWeights = true },
             )
         }
 
@@ -315,6 +318,15 @@ fun FamilyScreen(
                 }
             }
         }
+    }
+
+    if (showWeights) {
+        WeightsDialog(
+            weights = state.weights,
+            onChange = viewModel::setWeight,
+            onReset = viewModel::resetWeights,
+            onDismiss = { showWeights = false },
+        )
     }
 
     if (showCharts) {
@@ -746,6 +758,7 @@ private fun PlanPicksCard(
     onOpenPlans: () -> Unit,
     onOpenWhatIf: () -> Unit,
     onOpenCharts: () -> Unit,
+    onOpenWeights: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showTable by remember { mutableStateOf(false) }
@@ -835,6 +848,7 @@ private fun PlanPicksCard(
             PickRow("Cheapest", comparison.cheapest, inr, MaterialTheme.colorScheme.primary)
             PickRow("Safest", comparison.safest, inr, Credit)
             PickRow("Balanced", comparison.balanced, inr, Caution)
+            TextButton(onClick = onOpenWeights) { Text("Change my weighting") }
 
             if (comparison.cheapestIsAlsoSafest) {
                 Text(
@@ -1562,4 +1576,62 @@ private fun PersonPlanCard(
             }
         }
     }
+}
+
+/**
+ * The sliders behind the balanced plan.
+ *
+ * Two of these factors — how patient the lender is, and whose debt it is — have nothing to do
+ * with money, and that is deliberate: paying a relative back sooner can matter more than the
+ * arithmetic says it should. Which is exactly why the result is labelled as a weighting and not
+ * as an answer. A number on a screen reads as a fact whether or not it is one.
+ */
+@Composable
+private fun WeightsDialog(
+    weights: PlanWeights,
+    onChange: (String, Double) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("My weighting") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "This plan orders your debts by what you say matters. It is your judgement, " +
+                        "not a mathematical optimum — the cheapest and safest plans above are the " +
+                        "ones that answer those questions.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PlanWeights.sliders(weights).forEach { slider ->
+                    Text(
+                        "${slider.label}: ${weightWord(slider.value)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Slider(
+                        value = slider.value.toFloat(),
+                        onValueChange = { onChange(slider.label, it.toDouble()) },
+                        valueRange = 0f..2f,
+                        steps = 7,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = onReset) { Text("Reset") } },
+    )
+}
+
+/** Weights in words, because "0.75" tells nobody how much it counts. */
+private fun weightWord(value: Double): String = when {
+    value < 0.15 -> "ignore"
+    value < 0.5 -> "a little"
+    value < 0.9 -> "somewhat"
+    value < 1.3 -> "a lot"
+    else -> "above all else"
 }

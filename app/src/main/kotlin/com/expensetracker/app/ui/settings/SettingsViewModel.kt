@@ -46,6 +46,19 @@ class SettingsViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             BackupStatus(enabled = true, accountEmail = null, lastSuccessMillis = null, lastAttemptMillis = null, lastError = null),
         )
 
+    /** Where the amber and red marks sit on a debt's interest ratios. */
+    val ratioAmber: StateFlow<Double> =
+        app.settingsRepository.ratioAmberThreshold
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.10)
+
+    val ratioRed: StateFlow<Double> =
+        app.settingsRepository.ratioRedThreshold
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.15)
+
+    fun setRatioThresholds(amber: Double, red: Double) {
+        viewModelScope.launch { app.settingsRepository.setRatioThresholds(amber, red) }
+    }
+
     val keywordRules: StateFlow<List<KeywordRuleEntity>> =
         app.database.keywordRuleDao().observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

@@ -15,6 +15,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +71,38 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             TextButton(onClick = onOpenIncomePlan) { Text("Income and living cost") }
+        }
+        item {
+            val amber by viewModel.ratioAmber.collectAsState()
+            val red by viewModel.ratioRed.collectAsState()
+            Text(
+                "Interest warnings",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "A debt is flagged when its interest passes these shares of what was borrowed. " +
+                    "The right line depends on the loan, not on arithmetic: a tenth gone on " +
+                    "interest is alarming over six months and unremarkable over five years.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text("Amber at ${(amber * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = amber.toFloat(),
+                onValueChange = { viewModel.setRatioThresholds(it.toDouble(), red) },
+                valueRange = 0.02f..0.60f,
+                steps = 28,
+            )
+            Text("Red at ${(red * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+            Slider(
+                value = red.toFloat(),
+                onValueChange = { viewModel.setRatioThresholds(amber, it.toDouble()) },
+                // Red never sits below amber; the repository clamps it, and so does the slider,
+                // because a red line under the amber one would stop amber ever showing.
+                valueRange = 0.02f..1.00f,
+                steps = 48,
+            )
         }
 
         item { HorizontalDivider() }
