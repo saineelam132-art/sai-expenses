@@ -6,6 +6,8 @@ import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.data.db.DebtHolder
 import com.expensetracker.app.data.db.DebtValuation
 import com.expensetracker.app.data.db.FamilyDebtEntity
+import com.expensetracker.app.data.db.IncomePhaseEntity
+import com.expensetracker.app.data.db.IncomePlanSettingsEntity
 import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
 import com.expensetracker.app.data.db.SisterExpenseEntity
@@ -13,9 +15,10 @@ import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.data.db.evaluateAsOf
 import com.expensetracker.app.diagnostics.CrashLog
 import com.expensetracker.core.debt.Accrual
-import com.expensetracker.core.debt.CashFlow
 import com.expensetracker.core.debt.DebtPlanComparison
 import com.expensetracker.core.debt.DebtPlanner
+import com.expensetracker.core.debt.IncomePhase
+import com.expensetracker.core.debt.IncomePlan
 import com.expensetracker.core.debt.PlannedDebt
 import com.expensetracker.core.model.TransactionKind
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,7 +30,6 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 data class EvaluatedDebt(
@@ -44,17 +46,47 @@ data class HolderDebtSummary(
 )
 
 /**
- * The payoff plan, built from the family debts and from what this app already knows about income
- * and spending. Null while there is nothing to plan — no debts, or not enough transaction history
- * to estimate a monthly surplus from.
+ * The payoff plan, built from the debts and from the income the user entered.
+ *
+ * Null while there is nothing to plan: no debts, or no income phases yet. The second case is not
+ * an error — it is the app not having been told something only the user knows — so the Family tab
+ * asks for it instead of estimating.
  */
 data class DebtPlanState(
     val comparison: DebtPlanComparison,
-    val monthsOfHistory: Int,
+    val planStartMonth: YearMonth,
 )
+
+/**
+ * The optional reality check: what was actually recorded last full month, next to what the plan
+ * assumes. It never feeds the plan — it only lets the user see when the entered figures have
+ * drifted from life and need editing.
+ */
+data class ActualVsPlanned(
+    val month: YearMonth,
+    val actualIncome: BigDecimal,
+    val actualSpending: BigDecimal,
+    val plannedIncome: BigDecimal,
+    val plannedSpending: BigDecimal,
+) {
+    val incomeGap: BigDecimal get() = (actualIncome - plannedIncome).setScale(2, RoundingMode.HALF_UP)
+    val spendingGap: BigDecimal get() = (actualSpending - plannedSpending).setScale(2, RoundingMode.HALF_UP)
+
+    /** Worth showing only once something is meaningfully off; small noise is not news. */
+    val isWorthShowing: Boolean
+        get() = actualIncome > BigDecimal.ZERO &&
+            (incomeGap.abs() >= NOTICEABLE || spendingGap.abs() >= NOTICEABLE)
+
+    private companion object {
+        val NOTICEABLE: BigDecimal = BigDecimal("2000")
+    }
+}
 
 data class FamilyUiState(
     val plan: DebtPlanState? = null,
+    /** True when there are debts to plan but no income has been entered yet. */
+    val needsIncomePlan: Boolean = false,
+    val actualVsPlanned: ActualVsPlanned? = null,
     val holderSummaries: List<HolderDebtSummary> = emptyList(),
     val combinedFamilyPayable: BigDecimal = BigDecimal.ZERO,
     val sisterExpenses: List<SisterExpenseEntity> = emptyList(),
@@ -65,19 +97,21 @@ data class FamilyUiState(
 class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
 
     private val familyDao = app.database.familyDao()
+    private val incomePlanDao = app.database.incomePlanDao()
 
-    /** How far back to average income and spending. Long enough to smooth a month with an
-     * unusual bill in it, short enough to still reflect how things are now. */
-    private val historyMonths = 6L
+    /** How far back the optional actual-vs-planned check looks. It never feeds the plan. */
+    private val historyMonths = 2L
 
     val uiState: StateFlow<FamilyUiState> = combine(
         familyDao.observeAllDebts(),
         familyDao.observeAllSisterExpenses(),
+        incomePlanDao.observePhases(),
+        incomePlanDao.observeSettings(),
         app.database.transactionDao().observeBetween(
-            LocalDate.now().minusMonths(historyMonths).atStartOfDay(),
+            LocalDate.now().minusMonths(historyMonths).withDayOfMonth(1).atStartOfDay(),
             LocalDate.now().plusDays(1).atStartOfDay(),
         ),
-    ) { debts, sisterList, recentTransactions ->
+    ) { debts, sisterList, phases, incomeSettings, recentTransactions ->
         val today = LocalDate.now()
         val currentYm = YearMonth.from(today)
 
@@ -101,8 +135,13 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             .fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
         val sisterAll = sisterList.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
 
+        val hasActiveDebts = debts.any { !it.isSettled }
+        val income = toIncomePlan(phases, incomeSettings)
+
         FamilyUiState(
-            plan = buildPlan(debts, recentTransactions, today),
+            plan = if (income == null) null else buildPlan(debts, income, today),
+            needsIncomePlan = hasActiveDebts && income == null,
+            actualVsPlanned = income?.let { actualVsPlanned(it, recentTransactions, currentYm) },
             holderSummaries = summaries,
             combinedFamilyPayable = combined,
             sisterExpenses = sisterList,
@@ -112,17 +151,41 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FamilyUiState())
 
     /**
-     * Turns the stored debts and the last few months of transactions into a payoff plan.
+     * The entered income, or null when there is not enough of it to plan from.
      *
-     * The surplus is measured rather than asked for: this app already records every salary credit
-     * and every expense, so averaging them over [historyMonths] gives a figure grounded in what
-     * actually happens instead of what someone estimates when asked. Loan repayments are left out
-     * of the expense side on purpose — they are what the surplus is *for*, and counting them as a
-     * cost would net them out of the money available to pay them.
+     * A living cost of zero with no row saved is "not answered yet", not "I live for free", so an
+     * absent settings row means no plan rather than a plan with an inflated surplus.
+     */
+    private fun toIncomePlan(
+        phases: List<IncomePhaseEntity>,
+        settings: IncomePlanSettingsEntity?,
+    ): IncomePlan? {
+        if (phases.isEmpty() || settings == null) return null
+        return IncomePlan(
+            phases = phases.map { entity ->
+                IncomePhase(
+                    label = entity.label,
+                    monthlyIncome = entity.monthlyIncome,
+                    startMonth = entity.startMonth,
+                    endMonth = entity.endMonth,
+                )
+            },
+            monthlyLivingCost = settings.monthlyLivingCost,
+            monthlyBuffer = settings.monthlyBuffer,
+        )
+    }
+
+    /**
+     * Turns the stored debts and the entered income into a payoff plan.
+     *
+     * Each debt carries its own rate through to the planner; nothing here assumes they share one.
+     * The plan runs against the remaining principal rather than principal-plus-accrued, because
+     * accrued interest is already-owed arrears while the thing that grows from here is the
+     * principal.
      */
     private fun buildPlan(
         debts: List<FamilyDebtEntity>,
-        recentTransactions: List<TransactionEntity>,
+        income: IncomePlan,
         today: LocalDate,
     ): DebtPlanState? {
         val active = debts.filterNot { it.isSettled }
@@ -130,44 +193,62 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
 
         val planned = active.map { debt ->
             val valuation = debt.evaluateAsOf(today)
+            val compounds = debt.compounding != InterestCompounding.SIMPLE
             PlannedDebt(
                 id = debt.id,
                 name = debt.lenderName,
                 holder = debt.holder.displayName,
-                // Planned against principal, not principal-plus-accrued: the accrued interest is
-                // already-owed arrears, while the thing that compounds from here is the principal.
-                principal = valuation.remainingPrincipal,
+                // On a compounding loan the interest already run up has joined the principal and
+                // keeps earning, so it goes in as principal. On a simple one it sits as arrears:
+                // owed in full, but not itself earning. Either way it is carried in, because
+                // planning against the bare principal would give a payoff date that cannot happen.
+                principal = if (compounds) valuation.totalPayableToday else valuation.remainingPrincipal,
+                openArrears = if (compounds) BigDecimal.ZERO else valuation.accruedInterest,
                 annualRatePercent = debt.annualRatePercent(),
-                accrual = when (debt.compounding) {
-                    InterestCompounding.SIMPLE -> Accrual.SIMPLE
-                    InterestCompounding.COMPOUND_YEARLY, InterestCompounding.COMPOUND_MONTHLY -> Accrual.COMPOUNDING
-                },
+                accrual = if (compounds) Accrual.COMPOUNDING else Accrual.SIMPLE,
             )
         }
 
-        val earliest = recentTransactions.minOfOrNull { it.transactionDateTime.toLocalDate() }
-        val months = if (earliest == null) {
-            0
-        } else {
-            ChronoUnit.MONTHS.between(YearMonth.from(earliest), YearMonth.from(today)).toInt() + 1
-        }
-        val divisor = BigDecimal.valueOf(months.coerceAtLeast(1).toLong())
+        val startMonth = YearMonth.from(today)
+        return DebtPlanState(
+            comparison = DebtPlanner.compare(planned, income, startMonth),
+            planStartMonth = startMonth,
+        )
+    }
 
-        val income = recentTransactions
+    /**
+     * Last full month's recorded income and spending against what the plan assumes.
+     *
+     * Deliberately read-only: it exists so the user can notice their entered figures have gone
+     * stale, not so the app can quietly overwrite them. Loan repayments are excluded from the
+     * spending side — they are what the surplus is *for*, and counting them as living cost would
+     * net them out of the money available to pay them.
+     */
+    private fun actualVsPlanned(
+        income: IncomePlan,
+        recentTransactions: List<TransactionEntity>,
+        currentMonth: YearMonth,
+    ): ActualVsPlanned? {
+        val lastMonth = currentMonth.minusMonths(1)
+        val inMonth = recentTransactions.filter {
+            YearMonth.from(it.transactionDateTime.toLocalDate()) == lastMonth
+        }
+        if (inMonth.isEmpty()) return null
+
+        val actualIncome = inMonth
             .filter { it.kind == TransactionKind.INCOME }
             .fold(BigDecimal.ZERO) { acc, t -> acc + (t.amount ?: BigDecimal.ZERO) }
-        val spending = recentTransactions
+        val actualSpending = inMonth
             .filter { it.kind.isSpending }
             .fold(BigDecimal.ZERO) { acc, t -> acc + (t.amount ?: BigDecimal.ZERO) }
 
-        val cashFlow = CashFlow(
-            monthlyIncome = income.divide(divisor, 2, RoundingMode.HALF_UP),
-            monthlyExpenses = spending.divide(divisor, 2, RoundingMode.HALF_UP),
-        )
-
-        return DebtPlanState(
-            comparison = DebtPlanner.compare(planned, cashFlow),
-            monthsOfHistory = months,
+        return ActualVsPlanned(
+            month = lastMonth,
+            actualIncome = actualIncome.setScale(2, RoundingMode.HALF_UP),
+            actualSpending = actualSpending.setScale(2, RoundingMode.HALF_UP),
+            plannedIncome = income.incomeFor(lastMonth),
+            plannedSpending = (income.monthlyLivingCost + income.monthlyBuffer)
+                .setScale(2, RoundingMode.HALF_UP),
         )
     }
 

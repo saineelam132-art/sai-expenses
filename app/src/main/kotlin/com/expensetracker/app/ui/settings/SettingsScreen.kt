@@ -46,6 +46,7 @@ fun SettingsScreen(
     factory: AppViewModelFactory,
     onOpenSetup: () -> Unit = {},
     onOpenScreenReader: () -> Unit = {},
+    onOpenIncomePlan: () -> Unit = {},
 ) {
     val viewModel: SettingsViewModel = viewModel(factory = factory)
     val context = LocalContext.current
@@ -60,6 +61,18 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item { SectionTitle("Debt payoff plan") }
+        item {
+            Text(
+                "The Family tab's payoff plan is built from the income and living cost you enter " +
+                    "here, not from your past transactions. Edit it whenever your income changes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onOpenIncomePlan) { Text("Income and living cost") }
+        }
+
+        item { HorizontalDivider() }
         item { SectionTitle("Automatic capture") }
         item {
             val screenReaderOn = isPaymentScreenReaderEnabled(context)

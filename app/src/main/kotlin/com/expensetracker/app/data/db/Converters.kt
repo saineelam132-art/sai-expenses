@@ -8,6 +8,7 @@ import com.expensetracker.core.model.TransactionType
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 
 /**
  * Every string->enum converter here fails soft (falls back to a safe default) instead of
@@ -119,6 +120,21 @@ class Converters {
         value?.let {
             try {
                 LocalDate.ofEpochDay(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /** Stored as "2030-01" rather than an epoch number: a month is what the user typed, and a
+     * readable value makes a hand-inspected backup legible. */
+    @TypeConverter
+    fun yearMonthToString(value: YearMonth?): String? = value?.toString()
+
+    @TypeConverter
+    fun stringToYearMonth(value: String?): YearMonth? =
+        value?.let {
+            try {
+                YearMonth.parse(it)
             } catch (_: Exception) {
                 null
             }

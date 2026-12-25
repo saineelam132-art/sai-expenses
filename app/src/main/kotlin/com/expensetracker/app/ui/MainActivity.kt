@@ -46,6 +46,7 @@ import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.ui.balancesheet.BalanceSheetScreen
 import com.expensetracker.app.ui.dashboard.DashboardScreen
 import com.expensetracker.app.ui.family.FamilyScreen
+import com.expensetracker.app.ui.income.IncomePlanScreen
 import com.expensetracker.app.ui.friends.FriendsScreen
 import com.expensetracker.app.ui.lock.AppLock
 import com.expensetracker.app.ui.lock.LockCapability
@@ -267,6 +268,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val SETUP = "setup"
     const val SCREEN_READER = "screen_reader_consent"
+    const val INCOME_PLAN = "income_plan"
 
     fun transactionDetail(id: Long, split: Boolean = false) = "transactions/$id?split=$split"
 }
@@ -375,7 +377,12 @@ fun AppNavigation(
                 )
             }
             composable(Routes.FRIENDS) { FriendsScreen(factory) }
-            composable(Routes.FAMILY) { FamilyScreen(factory) }
+            composable(Routes.FAMILY) {
+                FamilyScreen(
+                    factory = factory,
+                    onOpenIncomePlan = { navController.navigate(Routes.INCOME_PLAN) },
+                )
+            }
             composable(Routes.SETTINGS) {
                 SettingsScreen(
                     factory = factory,
@@ -385,6 +392,7 @@ fun AppNavigation(
                     // with no statement of what this app actually reads — which is the one
                     // thing worth saying before they decide.
                     onOpenScreenReader = { navController.navigate(Routes.SCREEN_READER) },
+                    onOpenIncomePlan = { navController.navigate(Routes.INCOME_PLAN) },
                 )
             }
             composable(Routes.SCREEN_READER) {
@@ -393,7 +401,18 @@ fun AppNavigation(
                     AccessibilityConsentScreen(onDone = { navController.popBackStack() })
                 }
             }
-            composable(Routes.SETUP) { SetupScreen(factory) }
+            composable(Routes.SETUP) {
+                SetupScreen(
+                    factory = factory,
+                    onOpenIncomePlan = { navController.navigate(Routes.INCOME_PLAN) },
+                )
+            }
+            composable(Routes.INCOME_PLAN) {
+                IncomePlanScreen(
+                    factory = factory,
+                    onDone = { navController.popBackStack() },
+                )
+            }
         }
     }
 }

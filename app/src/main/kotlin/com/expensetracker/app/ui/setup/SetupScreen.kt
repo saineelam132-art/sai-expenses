@@ -37,7 +37,10 @@ import java.time.LocalDate
  * sheet, and the Friends contacts needed for lend/borrow auto-detection.
  */
 @Composable
-fun SetupScreen(factory: AppViewModelFactory) {
+fun SetupScreen(
+    factory: AppViewModelFactory,
+    onOpenIncomePlan: () -> Unit = {},
+) {
     val viewModel: SetupViewModel = viewModel(factory = factory)
     val cashBalance by viewModel.cashBalance.collectAsState()
     val loans by viewModel.loans.collectAsState()
@@ -52,6 +55,18 @@ fun SetupScreen(factory: AppViewModelFactory) {
         // cash do you have" before restoring is what creates two sets of books.
         item { RestoreFromBackupSection(hasLocalData = hasLocalData) }
 
+        item { SectionTitle("Income and living cost") }
+        item {
+            Text(
+                "What comes in each month, and what it costs to live. The debt payoff plan on the " +
+                    "Family tab is built from these — it does not guess them from your spending.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onOpenIncomePlan) { Text("Set income phases and living cost") }
+        }
+
+        item { HorizontalDivider() }
         item { SectionTitle("Your name") }
         item {
             Text(

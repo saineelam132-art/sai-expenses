@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-const val APP_DATABASE_VERSION = 7
+const val APP_DATABASE_VERSION = 8
 
 @Database(
     entities = [
@@ -24,6 +24,8 @@ const val APP_DATABASE_VERSION = 7
         CustomCategoryEntity::class,
         FamilyDebtEntity::class,
         SisterExpenseEntity::class,
+        IncomePhaseEntity::class,
+        IncomePlanSettingsEntity::class,
     ],
     version = APP_DATABASE_VERSION,
     exportSchema = false,
@@ -41,6 +43,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun recurringBillDao(): RecurringBillDao
     abstract fun customCategoryDao(): CustomCategoryDao
     abstract fun familyDao(): FamilyDao
+    abstract fun incomePlanDao(): IncomePlanDao
 
     companion object {
         @Volatile
@@ -88,6 +91,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the entered income plan: the phases of income and the living cost the payoff plan
+         * is built from. Nothing is back-filled — an empty plan is the honest starting state, and
+         * the Family tab asks for it rather than inventing numbers.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS income_phases (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        label TEXT NOT NULL,
+                        monthlyIncome TEXT NOT NULL,
+                        startMonth TEXT NOT NULL,
+                        endMonth TEXT,
+                        sortOrder INTEGER NOT NULL,
+                        createdAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS income_plan_settings (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        monthlyLivingCost TEXT NOT NULL,
+                        monthlyBuffer TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -95,7 +130,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "expense_tracker.db",
                 )
-                    .addMigrations(MIGRATION_6_7)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
                     .build()
                 INSTANCE = instance
                 instance

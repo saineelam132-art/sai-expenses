@@ -8,6 +8,7 @@ import com.expensetracker.app.ui.bills.BillsViewModel
 import com.expensetracker.app.ui.dashboard.DashboardViewModel
 import com.expensetracker.app.ui.family.FamilyViewModel
 import com.expensetracker.app.ui.friends.FriendsViewModel
+import com.expensetracker.app.ui.income.IncomePlanViewModel
 import com.expensetracker.app.ui.settings.SettingsViewModel
 import com.expensetracker.app.ui.setup.SetupViewModel
 import com.expensetracker.app.ui.transactions.TransactionListViewModel
@@ -23,6 +24,7 @@ class AppViewModelFactory(private val app: ExpenseTrackerApp) : ViewModelProvide
         modelClass.isAssignableFrom(SettingsViewModel::class.java) -> SettingsViewModel(app) as T
         modelClass.isAssignableFrom(SetupViewModel::class.java) -> SetupViewModel(app) as T
         modelClass.isAssignableFrom(FamilyViewModel::class.java) -> FamilyViewModel(app) as T
+        modelClass.isAssignableFrom(IncomePlanViewModel::class.java) -> IncomePlanViewModel(app) as T
         else -> error("Unknown ViewModel: ${modelClass.name}")
     }
 }
