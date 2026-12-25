@@ -60,25 +60,38 @@ object CaptureDeduplicator {
         }
         if (plausible.isEmpty()) return null
 
-        val reference = incomingReferenceId?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith(SCREEN_REFERENCE_PREFIX) }
+        // A "screen:" reference is this app's own provisional marker, not a bank's reference
+        // number, so it must not be treated as one at either end of the comparison. Without this,
+        // a bank SMS carrying a real reference would read a provisional screen row as "a
+        // different payment" and never merge with it — which is exactly the pairing the screen
+        // capture exists to support.
+        val reference = incomingReferenceId?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith(SCREEN_REFERENCE_PREFIX) }
+
         if (reference != null) {
+            // A matching reference number settles it outright, however many candidates there are.
             plausible.firstOrNull { it.referenceId == reference }?.let { return it }
+            // Anything carrying a *different* real reference is a different payment, so drop
+            // those and judge what is left on amount and time alone.
             val undisputed = plausible.filter {
                 val ref = it.referenceId?.trim()
                 ref.isNullOrEmpty() || ref.startsWith(SCREEN_REFERENCE_PREFIX)
             }
-            return undisputed.minByOrNull { abs(it.capturedAtMillis - arrivedAtMillis) }
+            return undisputed.singleOrNull()
         }
 
-        // Prefer matching against a provisional screen capture or UPI notification closest in time
-        return plausible
-            .sortedWith(
-                compareBy<Candidate>(
-                    { it.channel != CaptureChannel.PAYMENT_SCREEN },
-                    { abs(it.capturedAtMillis - arrivedAtMillis) },
-                ),
-            )
-            .firstOrNull()
+        // No reference to go on: merge only when there is exactly one candidate this could be.
+        //
+        // Picking the closest match instead of refusing looks reasonable and is not: two 20-rupee
+        // payments at the same stall within the window are two candidates, and choosing one of
+        // them merges a real transaction out of existence. A duplicate row is visible on the
+        // transaction list and can be deleted; a transaction that silently vanished is a wrong
+        // balance nobody notices. Every tie breaks towards inserting.
+        //
+        // The cost is a narrow case: one payment seen on all three channels leaves two candidates
+        // and so is not merged, producing one extra row to delete. That is the trade accepted
+        // here, and it is the safe direction.
+        return plausible.singleOrNull()
     }
 
     private fun amountsMatch(a: BigDecimal?, b: BigDecimal?): Boolean {

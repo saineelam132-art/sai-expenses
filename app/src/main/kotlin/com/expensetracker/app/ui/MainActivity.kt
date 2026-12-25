@@ -1,10 +1,13 @@
 package com.expensetracker.app.ui
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
@@ -13,17 +16,26 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -35,28 +47,177 @@ import com.expensetracker.app.ui.balancesheet.BalanceSheetScreen
 import com.expensetracker.app.ui.dashboard.DashboardScreen
 import com.expensetracker.app.ui.family.FamilyScreen
 import com.expensetracker.app.ui.friends.FriendsScreen
+import com.expensetracker.app.ui.lock.AppLock
+import com.expensetracker.app.ui.lock.LockCapability
+import com.expensetracker.app.ui.lock.LockScreen
+import com.expensetracker.app.ui.onboarding.AccessibilityConsentScreen
+import com.expensetracker.app.ui.onboarding.PermissionsBanner
+import com.expensetracker.app.ui.onboarding.hasNotificationPostPermission
+import com.expensetracker.app.ui.onboarding.hasSmsPermission
+import com.expensetracker.app.ui.onboarding.isNotificationListenerEnabled
+import com.expensetracker.app.ui.onboarding.isPaymentScreenReaderEnabled
 import com.expensetracker.app.ui.settings.SettingsScreen
 import com.expensetracker.app.ui.setup.SetupScreen
+import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import com.expensetracker.app.ui.transactions.TransactionListScreen
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 data class DeepLinkRequest(val transactionId: Long, val nonce: Long)
 
-class MainActivity : ComponentActivity() {
+/**
+ * A [FragmentActivity] rather than a plain ComponentActivity because `BiometricPrompt` needs
+ * one — it attaches to the activity's fragment manager so the system dialog survives rotation and
+ * process-level interruptions. FragmentActivity *is* a ComponentActivity, so `setContent`,
+ * `registerForActivityResult` and the navigation below all work exactly as before.
+ */
+class MainActivity : FragmentActivity() {
 
     private val openTransactionRequest = mutableStateOf<DeepLinkRequest?>(null)
     private var requestCounter = 0L
 
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { /* state re-read on resume */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         readTransactionId(intent)
+
+        // Keeps balances out of the task-switcher thumbnail, the one place real data can still be
+        // seen while the app is locked. Narrower than FLAG_SECURE on purpose: FLAG_SECURE would
+        // also block the user taking their own screenshots.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+
         val factory = AppViewModelFactory(application as ExpenseTrackerApp)
         setContent {
-            MaterialTheme {
-                AppNavigation(
-                    factory = factory,
-                    openTransactionRequest = openTransactionRequest.value,
-                    onConsumeOpenTransaction = { openTransactionRequest.value = null },
-                )
+            ExpenseTrackerTheme {
+                // -------------------------------------------------------------------------
+                // The app lock gate. Everything below it is the real UI, so it has to come
+                // first and it has to start LOCKED: a gate that waited for the stored setting
+                // before deciding would render the dashboard on the first frame and the lock on
+                // the second, which is the data leak this exists to prevent. Starting locked and
+                // relaxing once the setting is read can only err towards showing the lock.
+                // -------------------------------------------------------------------------
+                var locked by remember { mutableStateOf(true) }
+                var lockEnabled by remember { mutableStateOf(true) }
+                var lockMessage by remember { mutableStateOf<String?>(null) }
+                // True from the moment the system dialog is asked for until it resolves. The
+                // device-PIN fallback is a separate activity, so it takes this one through
+                // onStop — without this flag, returning from a *successful* PIN entry would
+                // immediately re-lock and prompt again, forever.
+                var authInProgress by remember { mutableStateOf(false) }
+                val capability = remember { AppLock.capability(this) }
+                val appSettings = ExpenseTrackerApp.from(this).settingsRepository
+
+                var smsGranted by remember { mutableStateOf(hasSmsPermission(this)) }
+                var notifPostGranted by remember { mutableStateOf(hasNotificationPostPermission(this)) }
+                var notifListenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(this)) }
+                var screenReaderEnabled by remember { mutableStateOf(isPaymentScreenReaderEnabled(this)) }
+
+                fun requestUnlock() {
+                    if (authInProgress) return
+                    if (capability == LockCapability.NOTHING_ENROLLED) return
+                    authInProgress = true
+                    lockMessage = null
+                    AppLock.authenticate(
+                        activity = this,
+                        capability = capability,
+                        onSucceeded = {
+                            authInProgress = false
+                            locked = false
+                        },
+                        onFailed = { reason ->
+                            authInProgress = false
+                            lockMessage = reason.toString()
+                        },
+                    )
+                }
+
+                LaunchedEffect(Unit) {
+                    lockEnabled = appSettings.appLockEnabled.first()
+                    if (!lockEnabled) locked = false else requestUnlock()
+                }
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            smsGranted = hasSmsPermission(this@MainActivity)
+                            notifPostGranted = hasNotificationPostPermission(this@MainActivity)
+                            notifListenerEnabled = isNotificationListenerEnabled(this@MainActivity)
+                            screenReaderEnabled = isPaymentScreenReaderEnabled(this@MainActivity)
+                        }
+                        // ON_STOP, not ON_PAUSE. Both fire when the app goes to the background or
+                        // the screen turns off, which is what should re-lock; but ON_PAUSE also
+                        // fires for things that leave the app in the foreground, and re-locking
+                        // on those makes the app unusable.
+                        if (event == Lifecycle.Event.ON_STOP && lockEnabled && !authInProgress) {
+                            locked = true
+                        }
+                        // Coming back to the foreground while locked asks again immediately, so
+                        // returning from another app or unlocking the phone re-authenticates
+                        // rather than waiting for a tap.
+                        if (event == Lifecycle.Event.ON_START && lockEnabled && locked) {
+                            requestUnlock()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                if (lockEnabled && locked) {
+                    LockScreen(
+                        capability = capability,
+                        message = lockMessage,
+                        onUnlock = {
+                            if (capability == LockCapability.NOTHING_ENROLLED) locked = false else requestUnlock()
+                        },
+                    )
+                    return@ExpenseTrackerTheme
+                }
+
+                // The accessibility permission gets its own full screen, shown once, before the
+                // user is ever sent to Android's toggle — it is a far more sensitive permission
+                // than the others and Android's own warning for it is alarming and generic.
+                // Sequenced after SMS so first run doesn't open with it; "Not now" is a real
+                // answer and is remembered (see SettingsRepository.screenReaderPromptSeen).
+                val promptSeen by appSettings.screenReaderPromptSeen.collectAsState(initial = true)
+                val scope = rememberCoroutineScope()
+
+                if (smsGranted && !promptSeen && !screenReaderEnabled) {
+                    AccessibilityConsentScreen(
+                        onDone = { scope.launch { appSettings.setScreenReaderPromptSeen(true) } },
+                    )
+                    return@ExpenseTrackerTheme
+                }
+
+                Column {
+                    // Automatic capture is the whole point of this app, and it is silently dead
+                    // without these permissions — which the user can revoke at any time — so the
+                    // banner lives above the navigation rather than in a one-off onboarding flow.
+                    PermissionsBanner(
+                        smsGranted = smsGranted,
+                        notificationPostGranted = notifPostGranted,
+                        notificationListenerEnabled = notifListenerEnabled,
+                        onRequestSms = {
+                            permissionLauncher.launch(
+                                arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS),
+                            )
+                        },
+                        onRequestNotificationPost = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                            }
+                        },
+                    )
+                    AppNavigation(
+                        factory = factory,
+                        openTransactionRequest = openTransactionRequest.value,
+                        onConsumeOpenTransaction = { openTransactionRequest.value = null },
+                    )
+                }
             }
         }
     }
@@ -92,6 +253,7 @@ private object Routes {
     const val FAMILY = "family"
     const val SETTINGS = "settings"
     const val SETUP = "setup"
+    const val SCREEN_READER = "screen_reader_consent"
 
     fun transactionDetail(id: Long) = "transactions/$id"
 }
@@ -195,19 +357,21 @@ fun AppNavigation(
             composable(Routes.FRIENDS) { FriendsScreen(factory) }
             composable(Routes.FAMILY) { FamilyScreen(factory) }
             composable(Routes.SETTINGS) {
-                val context = LocalContext.current
                 SettingsScreen(
                     factory = factory,
                     onOpenSetup = { navController.navigate(Routes.SETUP) },
-                    onOpenScreenReader = {
-                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        runCatching {
-                            context.startActivity(intent)
-                        }.onFailure {
-                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                        }
-                    },
+                    // Goes to the explanation, not straight to Android's toggle. Jumping
+                    // directly there drops the user onto a generic, alarming system warning
+                    // with no statement of what this app actually reads — which is the one
+                    // thing worth saying before they decide.
+                    onOpenScreenReader = { navController.navigate(Routes.SCREEN_READER) },
                 )
+            }
+            composable(Routes.SCREEN_READER) {
+                Column {
+                    TextButton(onClick = { navController.popBackStack() }) { Text("← Back") }
+                    AccessibilityConsentScreen(onDone = { navController.popBackStack() })
+                }
             }
             composable(Routes.SETUP) { SetupScreen(factory) }
         }

@@ -56,6 +56,32 @@ class CaptureDeduplicatorTest {
         assertEquals(screen, find(listOf(screen)))
     }
 
+    @Test
+    fun `a bank SMS with its own reference still merges into a provisional screen row`() {
+        // A "screen:" reference is this app's own marker, not a bank's reference number. Treating
+        // it as one made the SMS read the provisional row as a different payment and refuse to
+        // merge -- leaving two rows for one payment, which is the pairing screen capture is for.
+        val screen = candidate(
+            id = 7,
+            channel = CaptureChannel.PAYMENT_SCREEN,
+            referenceId = "screen:PHONEPE:$base",
+        )
+        assertEquals(screen, find(listOf(screen), referenceId = "412233445566"))
+    }
+
+    @Test
+    fun `a screen reference on the incoming signal is not treated as a real reference`() {
+        val notification = candidate(id = 7)
+        assertEquals(
+            notification,
+            find(
+                listOf(notification),
+                channel = CaptureChannel.PAYMENT_SCREEN,
+                referenceId = "screen:PHONEPE:$base",
+            ),
+        )
+    }
+
     // ---- the thing that must never happen: losing a real transaction --------------------------
 
     @Test

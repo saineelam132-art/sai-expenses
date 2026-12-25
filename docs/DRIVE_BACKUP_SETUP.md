@@ -187,11 +187,10 @@ read.
 
 ## One limitation to know about
 
-A backup can only be restored by an app build with the **same database schema version**. The
-restore screen checks this and refuses a mismatch rather than installing it, because the app is
-configured to wipe a database whose version it does not recognise — so installing a mismatched
-backup would destroy the data it was asked to recover.
+A backup from an **older** version of the app restores fine — the app now ships real database
+migrations, so an older backup is installed and upgraded automatically on the next launch.
 
-Practically: if a future update changes the schema, restore a backup made before that update by
-installing the older build first. The refusal message tells you both version numbers. Your backup
-is never modified or deleted by a failed restore attempt.
+A backup from a **newer** version is refused, because nothing converts a database backwards and
+the file would contain tables this build knows nothing about. The message tells you both version
+numbers; update the app and try again. Your backup is never modified or deleted by a failed
+restore attempt.

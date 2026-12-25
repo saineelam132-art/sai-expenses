@@ -13,7 +13,11 @@ sealed interface RestoreCheck {
     /** The file is not a readable SQLite database, or `integrity_check` found damage. */
     data class Corrupt(val detail: String) : RestoreCheck
 
-    /** The backup was written by a different schema version of the app. */
+    /**
+     * The backup was written by a **newer** build of the app than this one. Older backups are
+     * accepted and migrated (see [validate]); only a backup from the future is refused, because
+     * no migration to run backwards exists.
+     */
     data class WrongSchemaVersion(val backupVersion: Int, val appVersion: Int) : RestoreCheck
 
     /** It opened and passed integrity, but has none of this app's tables in it. */
@@ -23,18 +27,21 @@ sealed interface RestoreCheck {
 /**
  * Puts a downloaded backup in place of the live database.
  *
- * **Why this validates first, at length.** The database is built with
- * `fallbackToDestructiveMigration`, which means Room's response to a schema version it does not
- * expect is to drop every table and start empty. Dropping a file into place without checking it
- * would therefore turn "restore my month of data" into "delete my month of data", silently, at
- * the exact moment the user is relying on it. So a backup is only installed if it opens, passes
- * `integrity_check`, carries this app's tables, and reports the schema version this build of the
- * app expects.
+ * **Why this validates first.** A file dropped into place unchecked could turn "restore my month
+ * of data" into "delete my month of data", silently, at the exact moment the user is relying on
+ * it. So a backup is only installed if it opens, passes `integrity_check`, carries this app's
+ * tables, and reports a schema version this build can actually handle.
  *
- * A version mismatch is reported rather than worked around, because the honest options are both
- * bad: migrating it would need a migration this project does not have, and destroying it is the
- * thing being guarded against. Telling the user "this backup was made by a different version of
- * the app" leaves the backup intact and recoverable by installing the matching build.
+ * **Older backups are now accepted and upgraded.** They used not to be: while the database was
+ * built with `fallbackToDestructiveMigration`, Room's answer to an unexpected version was to drop
+ * every table, so installing an older backup would have destroyed the data it was asked to
+ * recover, and refusing was the only safe choice. Now that [AppDatabase] ships real migrations and
+ * no destructive fallback, an older backup is restored and Room migrates it forward on first open
+ * — which is what makes a backup taken before an app update still worth having.
+ *
+ * A **newer** backup is still refused. There is no migration that runs backwards, and the file
+ * would carry columns and tables this build does not know about. Saying so leaves the backup
+ * intact and recoverable by installing the matching build.
  */
 object DatabaseRestore {
 
@@ -64,10 +71,15 @@ object DatabaseRestore {
                 val version = db.rawQuery("PRAGMA user_version", null).use { cursor ->
                     if (cursor.moveToFirst()) cursor.getInt(0) else -1
                 }
-                if (version != APP_DATABASE_VERSION) {
-                    RestoreCheck.WrongSchemaVersion(version, APP_DATABASE_VERSION)
-                } else {
-                    RestoreCheck.Ok
+                when {
+                    // A version Room will not recognise at all. Treat as damage rather than as a
+                    // migration problem: it is not a database this app ever wrote.
+                    version <= 0 -> RestoreCheck.Corrupt("the backup reports no schema version")
+                    // From a newer build: nothing migrates backwards.
+                    version > APP_DATABASE_VERSION ->
+                        RestoreCheck.WrongSchemaVersion(version, APP_DATABASE_VERSION)
+                    // Equal, or older and therefore migratable on first open.
+                    else -> RestoreCheck.Ok
                 }
             }
         } catch (e: SQLiteException) {

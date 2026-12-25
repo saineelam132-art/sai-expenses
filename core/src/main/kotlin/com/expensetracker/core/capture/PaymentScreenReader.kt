@@ -194,7 +194,12 @@ object PaymentScreenReader {
                 if (next != null && isPlausiblePayee(next)) return next
             }
         }
-        return lines.firstOrNull { isPlausiblePayee(it) }
+        // Last resort, when the screen labels nothing: the most name-like line rather than simply
+        // the first. "first plausible line" was too weak — on a screen whose payee is below some
+        // other text, it picked whatever happened to be higher up. Scoring by readability puts a
+        // person's or shop's name ahead of stray single words and codes.
+        return lines.filter { isPlausiblePayee(it) }
+            .maxByOrNull { MerchantNameQuality.readability(it) }
     }
 
     private fun isPlausiblePayee(candidate: String): Boolean {
@@ -206,7 +211,12 @@ object PaymentScreenReader {
         if (SUCCESS_MARKERS.any { lower.contains(it) }) return false
         if (lower.trimEnd('!', '.') in SUCCESS_STATUS_LINES) return false
         if (AMOUNT_REGEX.containsMatchIn(trimmed)) return false
-        // Must contain at least one letter: rules out bare amounts, dates, ids and ref numbers.
+        // The payment's own timestamp sits on its own line on all three apps' confirmation
+        // screens, and it is the single most likely thing to be mistaken for a payee: it has
+        // letters, it is not an amount and it is not a handle, so every other check here passes
+        // it. Transactions filed under "03 December 2026 at 10:29 PM" are what this prevents.
+        if (MerchantNameQuality.isDateOrTime(trimmed)) return false
+        // Must contain at least one letter: rules out bare amounts, ids and ref numbers.
         if (trimmed.none { it.isLetter() }) return false
         // A transaction id or a bare phone number is not a name. A VPA *is* let through — it's a
         // poor name, but it's a real payee, and whether to prefer it over the SMS's own name is

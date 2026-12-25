@@ -90,6 +90,43 @@ class MerchantNameQualityTest {
     }
 
     @Test
+    fun `a timestamp never replaces a real name from the SMS`() {
+        // Defence in depth for the screen-reader bug: even if a date reaches this function, it
+        // must never win against a payee the bank actually named.
+        assertEquals(
+            "Ganeshwar Reddy",
+            MerchantNameQuality.preferred(
+                fromMessage = "Ganeshwar Reddy",
+                fromScreen = "03 December 2026 at 10:29 PM",
+            ),
+        )
+        // And it must not beat even a VPA, which is at least a real payee.
+        assertEquals(
+            "ganeshwarreddy@ybl",
+            MerchantNameQuality.preferred(
+                fromMessage = "ganeshwarreddy@ybl",
+                fromScreen = "03 December 2026 at 10:29 PM",
+            ),
+        )
+    }
+
+    @Test
+    fun `dates and times are recognised, names are not`() {
+        assertTrue(MerchantNameQuality.isDateOrTime("03 December 2026 at 10:29 PM"))
+        assertTrue(MerchantNameQuality.isDateOrTime("03/12/2026"))
+        assertTrue(MerchantNameQuality.isDateOrTime("22:29"))
+        assertTrue(MerchantNameQuality.isDateOrTime("3 Dec 2026"))
+
+        assertFalse(MerchantNameQuality.isDateOrTime("Ganeshwar Reddy"))
+        assertFalse(MerchantNameQuality.isDateOrTime("Cafe 1947"))
+        assertFalse(MerchantNameQuality.isDateOrTime("Bangalore Iyengar Bakery"))
+        // A month name on its own is a perfectly good shop name.
+        assertFalse(MerchantNameQuality.isDateOrTime("May Flower Restaurant"))
+        assertFalse(MerchantNameQuality.isDateOrTime(null))
+        assertFalse(MerchantNameQuality.isDateOrTime(""))
+    }
+
+    @Test
     fun `any name scores above a raw handle`() {
         assertTrue(MerchantNameQuality.readability("Chai Point") > MerchantNameQuality.readability("q81273746@ybl"))
         assertTrue(MerchantNameQuality.readability("SWIGGY") > MerchantNameQuality.readability("9876543210"))

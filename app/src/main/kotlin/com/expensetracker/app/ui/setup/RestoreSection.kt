@@ -149,10 +149,13 @@ fun RestoreFromBackupSection(hasLocalData: Boolean) {
                                 is RestoreCheck.Ok -> restartApp(context)
                                 is RestoreCheck.WrongSchemaVersion -> {
                                     restoring = false
-                                    problem = "That backup was made by a different version of the app " +
-                                        "(it is version ${outcome.backupVersion}, this app expects " +
-                                        "${outcome.appVersion}). Your backup is untouched — install " +
-                                        "the matching version of the app and try again."
+                                    problem = "That backup was made by a NEWER version of the app " +
+                                        "(backup version ${outcome.backupVersion}, this app is " +
+                                        "${outcome.appVersion}), so it can't be read here — there " +
+                                        "is no way to convert it backwards. Your backup is " +
+                                        "untouched: update the app and try again. (Backups from " +
+                                        "older versions restore fine; they're upgraded " +
+                                        "automatically.)"
                                 }
                                 is RestoreCheck.Corrupt -> {
                                     restoring = false

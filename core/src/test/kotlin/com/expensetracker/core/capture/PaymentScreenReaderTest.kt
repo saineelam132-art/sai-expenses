@@ -178,6 +178,79 @@ class PaymentScreenReaderTest {
     }
 
     @Test
+    fun `the payment timestamp is never mistaken for the payee`() {
+        // The real bug, from a real screenshot: a 1 rupee payment to Ganeshwar Reddy was filed
+        // under "03 December 2026 at 10:29 PM", because the timestamp line passed every check --
+        // it has letters, it is not an amount, it is not a handle -- and the fallback took the
+        // first line that did.
+        val capture = PaymentScreenReader.read(
+            UpiApp.PHONEPE.packageName,
+            listOf(
+                "Payment Successful",
+                "\u20b91",
+                "Ganeshwar Reddy",
+                "03 December 2026 at 10:29 PM",
+                "Transaction ID T2512032229456789",
+                "Done",
+            ),
+            now,
+        )!!
+        assertEquals("Ganeshwar Reddy", capture.payee)
+    }
+
+    @Test
+    fun `a timestamp is rejected even when it is the only line left`() {
+        val capture = PaymentScreenReader.read(
+            UpiApp.PHONEPE.packageName,
+            listOf("Payment Successful", "\u20b91", "03 December 2026 at 10:29 PM", "Done"),
+            now,
+        )!!
+        // Better no name at all than a date: the bank SMS can still supply the real one, and a
+        // wrong name would outrank it.
+        assertNull(capture.payee)
+    }
+
+    @Test
+    fun `other date and time shapes are rejected too`() {
+        listOf(
+            "03/12/2026",
+            "3-12-26",
+            "22:29",
+            "10:29 PM",
+            "03 Dec 2026, 10:29 pm",
+            "December 3, 2026",
+        ).forEach { line ->
+            val capture = PaymentScreenReader.read(
+                UpiApp.PHONEPE.packageName,
+                listOf("Payment Successful", "\u20b91", line, "Done"),
+                now,
+            )!!
+            assertNull("expected '$line' to be rejected as a payee", capture.payee)
+        }
+    }
+
+    @Test
+    fun `a shop name that happens to contain a number survives`() {
+        // The date rule must not take real names with it.
+        val capture = PaymentScreenReader.read(
+            UpiApp.PHONEPE.packageName,
+            listOf("Payment Successful", "\u20b9250", "Cafe 1947", "Done"),
+            now,
+        )!!
+        assertEquals("Cafe 1947", capture.payee)
+    }
+
+    @Test
+    fun `the payee is found even when it is not the first plausible line`() {
+        val capture = PaymentScreenReader.read(
+            UpiApp.GOOGLE_PAY.packageName,
+            listOf("Completed", "\u20b9250", "Banking name", "Ganeshwar Reddy", "Done"),
+            now,
+        )!!
+        assertEquals("Ganeshwar Reddy", capture.payee)
+    }
+
+    @Test
     fun `a package outside the three UPI apps is refused`() {
         assertNull(PaymentScreenReader.read("com.whatsapp", phonePeSuccess(), now))
         assertNull(PaymentScreenReader.read(null, phonePeSuccess(), now))

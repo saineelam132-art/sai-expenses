@@ -20,6 +20,40 @@ object MerchantNameQuality {
 
     private val DIGIT_RUN = Regex("""\d{5,}""")
 
+    /** "10:29 PM", "22:29". */
+    private val CLOCK_TIME = Regex("""\b\d{1,2}:\d{2}\b""")
+
+    /** "03/12/2026", "3-12-26". */
+    private val NUMERIC_DATE = Regex("""\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b""")
+
+    private val MONTH_WORDS = setOf(
+        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may",
+        "jun", "june", "jul", "july", "aug", "august", "sep", "sept", "september",
+        "oct", "october", "nov", "november", "dec", "december",
+    )
+
+    /**
+     * Whether a string is a date, a time, or both — "03 December 2026 at 10:29 PM".
+     *
+     * This exists because of a real bug: a UPI app's confirmation screen shows the payment's
+     * timestamp on its own line, and the payee-of-last-resort rule happily picked it, so
+     * transactions were filed under a date instead of the person paid. The date passed every
+     * other check — it has letters, it isn't an amount, it isn't a handle.
+     *
+     * Deliberately narrow, so real names survive. "Cafe 1947" contains a year and stays a name;
+     * only a clock time, a slashed date, or a month name sitting next to a number counts.
+     */
+    fun isDateOrTime(name: String?): Boolean {
+        val trimmed = name?.trim()?.lowercase() ?: return false
+        if (trimmed.isEmpty()) return false
+        if (CLOCK_TIME.containsMatchIn(trimmed)) return true
+        if (NUMERIC_DATE.containsMatchIn(trimmed)) return true
+        val words = trimmed.split(Regex("""[^a-z0-9]+""")).filter { it.isNotBlank() }
+        val hasMonth = words.any { it in MONTH_WORDS }
+        // A month name alone could be a shop ("May Flower"); a month beside a number is a date.
+        return hasMonth && words.any { it.toIntOrNull() != null }
+    }
+
     /**
      * A handle rather than a name: a VPA, a bare phone number, a reference code. These carry no
      * information a person or the categorizer can use.
@@ -28,6 +62,8 @@ object MerchantNameQuality {
         val trimmed = name?.trim() ?: return false
         if (trimmed.isEmpty()) return false
         if (trimmed.contains('@')) return true
+        // A timestamp is not a payee, however much it looks like words.
+        if (isDateOrTime(trimmed)) return true
         // A phone number, with or without country code and separators.
         if (trimmed.none { it.isLetter() }) return true
         // One long unbroken token: "q81273746ybl", "UPIAR52839471".
