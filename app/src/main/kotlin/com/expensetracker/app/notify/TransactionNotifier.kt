@@ -4,15 +4,20 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.expensetracker.app.R
 import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.data.db.sectorLabel
 import com.expensetracker.app.ui.MainActivity
+import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.TransactionType
 import java.math.BigDecimal
 import java.text.NumberFormat
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -55,6 +60,7 @@ object TransactionNotifier {
     private const val GROUP_KEY = "com.expensetracker.app.TRANSACTIONS"
 
     private val inr: NumberFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
+    private val TICKET_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, hh:mm a", Locale.ENGLISH)
 
     fun notify(context: Context, transaction: TransactionEntity) {
         val amountText = transaction.amount?.let { formatAmount(it) } ?: "an amount we couldn't read"
@@ -90,18 +96,30 @@ object TransactionNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, channel)
+        fun baseBuilder() = NotificationCompat.Builder(context, channel)
             .setSmallIcon(android.R.drawable.stat_notify_chat) // replace with a branded icon asset
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(
                 if (transaction.isLargeTransaction) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
             )
             .setAutoCancel(true)
             .setGroup(GROUP_KEY)
             .setContentIntent(contentIntent)
-            .build()
+
+        // The ticket is an enhancement, never a dependency. A RemoteViews layout is inflated by
+        // the system process, and a layout it rejects throws from inside that process — which
+        // would mean no notification at all, which is the bug this whole file just got fixed for.
+        // So it is built defensively and the plain text notification is the fallback.
+        val notification = runCatching {
+            baseBuilder()
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomBigContentView(buildTicket(context, transaction, title, body))
+                .build()
+        }.getOrElse { failure ->
+            Log.w(LOG_TAG, "ticket layout failed for txn #${transaction.id}; falling back to plain", failure)
+            baseBuilder().setStyle(NotificationCompat.BigTextStyle().bigText(body)).build()
+        }
 
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) {
@@ -124,6 +142,86 @@ object TransactionNotifier {
         }
 
         verifyPosted(context, transaction.id.toInt())
+    }
+
+    /**
+     * Builds the expanded receipt view: payee, time, amount, four one-tap categories and Split.
+     *
+     * Five buttons, where a plain notification allows three. The platform's limit applies to
+     * `addAction`; a custom layout's own views carry their own [PendingIntent]s and are not
+     * counted, which is the reason this is drawn by hand rather than assembled from actions.
+     */
+    private fun buildTicket(
+        context: Context,
+        transaction: TransactionEntity,
+        title: String,
+        body: String,
+    ): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.notification_transaction_ticket)
+
+        views.setTextViewText(R.id.ticket_merchant, transaction.merchant ?: title)
+        views.setTextViewText(
+            R.id.ticket_meta,
+            transaction.transactionDateTime.format(TICKET_TIME) + " · " + transaction.sectorLabel,
+        )
+        views.setTextViewText(
+            R.id.ticket_amount,
+            transaction.amount?.let { formatAmount(it) } ?: body,
+        )
+
+        val slots = listOf(
+            R.id.ticket_action_1,
+            R.id.ticket_action_2,
+            R.id.ticket_action_3,
+            R.id.ticket_action_4,
+        )
+        TransactionActionReceiver.QUICK_CATEGORIES.forEachIndexed { index, category ->
+            val viewId = slots.getOrNull(index) ?: return@forEachIndexed
+            views.setTextViewText(viewId, category.displayName)
+            views.setOnClickPendingIntent(viewId, categoryIntent(context, transaction.id, category))
+        }
+
+        views.setOnClickPendingIntent(R.id.ticket_action_split, splitIntent(context, transaction.id))
+        return views
+    }
+
+    /** Applies a category in the background, without opening the app. */
+    private fun categoryIntent(context: Context, transactionId: Long, category: Category): PendingIntent {
+        val intent = Intent(context, TransactionActionReceiver::class.java).apply {
+            action = TransactionActionReceiver.ACTION_CATEGORIZE
+            putExtra(TransactionActionReceiver.EXTRA_TRANSACTION_ID, transactionId)
+            putExtra(TransactionActionReceiver.EXTRA_CATEGORY, category.name)
+            // Without a distinct data Uri, Android treats these as the same PendingIntent and
+            // every button would apply whichever category was registered first -- extras alone
+            // do not make them distinct.
+            data = Uri.parse("expensetracker://categorize/$transactionId/${category.name}")
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    /**
+     * Opens the app straight into the split dialog for this transaction. Unlike categorising,
+     * splitting needs choices — who, and how much each — so there is nothing honest to do from a
+     * notification button alone.
+     */
+    private fun splitIntent(context: Context, transactionId: Long): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_TRANSACTION_ID, transactionId)
+            putExtra(MainActivity.EXTRA_OPEN_SPLIT, true)
+            data = Uri.parse("expensetracker://split/$transactionId")
+        }
+        return PendingIntent.getActivity(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     /**

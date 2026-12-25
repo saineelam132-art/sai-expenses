@@ -13,6 +13,11 @@ import com.expensetracker.core.model.Category
 val Cream = Color(0xFFFAF3E9)
 val CreamCard = Color(0xFFF1E4D0)
 val CreamSunk = Color(0xFFE9D9C0)
+
+/** Receipt paper: a shade *lighter* than the cards, so a till-receipt row reads as a separate
+ * piece of paper lying on the page rather than as another panel of it. Deliberately not pure
+ * white — white against cream reads as a rendering error, warm off-white reads as paper. */
+val Paper = Color(0xFFFDF9F2)
 val Terracotta = Color(0xFFB4491B)
 val TerracottaDeep = Color(0xFF8A3512)
 val TerracottaTint = Color(0xFFF7E0D0)
@@ -20,6 +25,10 @@ val Cocoa = Color(0xFF2E2419)
 val CocoaMuted = Color(0xFF6F6054)
 val Hairline = Color(0xFFE2D3BE)
 val Danger = Color(0xFFA3271C)
+
+/** Money coming in. A deep green rather than a bright one: it has to sit on cream and on receipt
+ * paper and stay readable at body-text size, which a mint green does not. 5.9:1 on Paper. */
+val Credit = Color(0xFF1B6B3A)
 val DangerTint = Color(0xFFF8DED8)
 
 /**

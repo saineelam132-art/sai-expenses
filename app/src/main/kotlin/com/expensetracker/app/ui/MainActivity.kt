@@ -63,7 +63,7 @@ import com.expensetracker.app.ui.transactions.TransactionListScreen
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-data class DeepLinkRequest(val transactionId: Long, val nonce: Long)
+data class DeepLinkRequest(val transactionId: Long, val nonce: Long, val openSplit: Boolean = false)
 
 /**
  * A [FragmentActivity] rather than a plain ComponentActivity because `BiometricPrompt` needs
@@ -235,19 +235,25 @@ class MainActivity : FragmentActivity() {
             openTransactionRequest.value = DeepLinkRequest(
                 transactionId = id,
                 nonce = ++requestCounter,
+                openSplit = intent.getBooleanExtra(EXTRA_OPEN_SPLIT, false),
             )
+            intent.removeExtra(EXTRA_OPEN_SPLIT)
         }
     }
 
     companion object {
         const val EXTRA_OPEN_TRANSACTION_ID = "extra_open_transaction_id"
+
+        /** Set by the notification's Split action, so the tap lands on the split dialog rather
+         * than on the transaction's edit sheet. */
+        const val EXTRA_OPEN_SPLIT = "extra_open_split"
     }
 }
 
 private object Routes {
     const val DASHBOARD = "dashboard"
     const val TRANSACTIONS = "transactions"
-    const val TRANSACTIONS_WITH_ID = "transactions/{transactionId}"
+    const val TRANSACTIONS_WITH_ID = "transactions/{transactionId}?split={split}"
     const val ACCOUNTS = "accounts"
     const val FRIENDS = "friends"
     const val FAMILY = "family"
@@ -255,7 +261,7 @@ private object Routes {
     const val SETUP = "setup"
     const val SCREEN_READER = "screen_reader_consent"
 
-    fun transactionDetail(id: Long) = "transactions/$id"
+    fun transactionDetail(id: Long, split: Boolean = false) = "transactions/$id?split=$split"
 }
 
 @Composable
@@ -270,7 +276,7 @@ fun AppNavigation(
 
     LaunchedEffect(openTransactionRequest) {
         val request = openTransactionRequest ?: return@LaunchedEffect
-        navController.navigate(Routes.transactionDetail(request.transactionId)) {
+        navController.navigate(Routes.transactionDetail(request.transactionId, request.openSplit)) {
             launchSingleTop = true
         }
         onConsumeOpenTransaction()
@@ -340,11 +346,18 @@ fun AppNavigation(
             composable(Routes.TRANSACTIONS) { TransactionListScreen(factory) }
             composable(
                 route = Routes.TRANSACTIONS_WITH_ID,
-                arguments = listOf(navArgument("transactionId") { type = NavType.LongType }),
+                arguments = listOf(
+                    navArgument("transactionId") { type = NavType.LongType },
+                    navArgument("split") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    },
+                ),
             ) { entry ->
                 TransactionListScreen(
                     factory = factory,
                     initialTransactionId = entry.arguments?.getLong("transactionId"),
+                    openSplit = entry.arguments?.getBoolean("split") ?: false,
                 )
             }
             composable(Routes.ACCOUNTS) {

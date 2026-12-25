@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -74,6 +75,9 @@ import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.data.db.sectorLabel
 import com.expensetracker.app.notify.FriendReminderScheduler
 import com.expensetracker.app.ui.AppViewModelFactory
+import com.expensetracker.app.ui.components.ReceiptCard
+import com.expensetracker.app.ui.components.ReceiptPerforation
+import com.expensetracker.app.ui.theme.Credit
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.TransactionKind
 import com.expensetracker.core.model.TransactionType
@@ -90,7 +94,13 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun TransactionListScreen(factory: AppViewModelFactory, initialTransactionId: Long? = null) {
+fun TransactionListScreen(
+    factory: AppViewModelFactory,
+    initialTransactionId: Long? = null,
+    /** Deep-linked straight from the notification's Split action: opens the split dialog on the
+     * named transaction rather than the ordinary edit sheet. */
+    openSplit: Boolean = false,
+) {
     val context = LocalContext.current
     val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val viewModel: TransactionListViewModel = viewModel(factory = factory)
@@ -116,7 +126,7 @@ fun TransactionListScreen(factory: AppViewModelFactory, initialTransactionId: Lo
     }
     LaunchedEffect(deepLinked) {
         deepLinked?.let {
-            editing = it
+            if (openSplit) splittingTx = it else editing = it
             viewModel.clearDeepLinkedTransaction()
         }
     }
@@ -306,14 +316,13 @@ private fun PagedReviewList(
         items(items.itemCount) { index ->
             val transaction = items[index]
             if (transaction != null) {
-                Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReceiptCard(modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
                                 text = transaction.amount?.let { inr.format(it) } ?: "Amount unknown",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (transaction.type == TransactionType.CREDIT) Color(0xFF1B7A43) else MaterialTheme.colorScheme.onSurface,
+                                color = if (transaction.type == TransactionType.CREDIT) Credit else MaterialTheme.colorScheme.onSurface,
                             )
                             Text(transaction.transactionDateTime.format(dateFormatter), style = MaterialTheme.typography.bodySmall)
                         }
@@ -330,7 +339,6 @@ private fun PagedReviewList(
                             AssistChip(onClick = { onIncome(transaction) }, label = { Text("Income") })
                             AssistChip(onClick = { onIgnore(transaction) }, label = { Text("Ignore") })
                         }
-                    }
                 }
             }
         }
@@ -393,26 +401,51 @@ private fun TransactionRow(
 ) {
     val inr = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val dateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM, hh:mm a") }
-    Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = (if (transaction.type == TransactionType.CREDIT) "+ " else "- ") +
-                        (transaction.amount?.let { inr.format(it) } ?: "Amount unknown"),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (transaction.type == TransactionType.CREDIT) Color(0xFF1B7A43) else MaterialTheme.colorScheme.onSurface,
-                )
-                Text(transaction.transactionDateTime.format(dateFormatter), style = MaterialTheme.typography.bodySmall)
-            }
-            Text(transaction.merchant ?: "Unknown payee", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            if (!transaction.notes.isNullOrBlank()) {
-                Text(
-                    transaction.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    // Laid out the way a till receipt is: who it was with at the top, a tear line, then the
+    // amount as the figure the eye lands on, then the small print.
+    ReceiptCard(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            transaction.merchant ?: "Unknown payee",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            transaction.transactionDateTime.format(dateFormatter),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        ReceiptPerforation()
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                transaction.sectorLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = (if (transaction.type == TransactionType.CREDIT) "+ " else "- ") +
+                    (transaction.amount?.let { inr.format(it) } ?: "Amount unknown"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (transaction.type == TransactionType.CREDIT) Credit else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+
+        if (!transaction.notes.isNullOrBlank()) {
+            Text(
+                transaction.notes,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -668,7 +701,7 @@ private fun GroupSplitDialog(
                             "Unallocated difference: ${inr.format(difference)}"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (isBalanced) Color(0xFF1B7A43) else MaterialTheme.colorScheme.error,
+                        color = if (isBalanced) Credit else MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }

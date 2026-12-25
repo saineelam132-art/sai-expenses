@@ -110,6 +110,15 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!--
+        Handles the quick-action buttons on a transaction notification (tag a category without
+        opening the app). Not exported: only this app's own notifications send to it, and an
+        exported receiver would let any app on the device re-categorize the user's transactions.
+        -->
+        <receiver
+            android:name=".notify.TransactionActionReceiver"
+            android:exported="false" />
+
         <!-- Lets the CSV export in Settings be shared via a share-sheet without exposing raw file paths. -->
         <provider
             android:name="androidx.core.content.FileProvider"

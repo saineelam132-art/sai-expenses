@@ -8,4 +8,14 @@
          Compose draws its first frame; leaving it at the platform default flashes white on every
          cold start, which is very visible against a cream app. -->
     <color name="window_background">#FAF3E9</color>
+
+    <!-- Notification ticket. These must be plain colour resources, not Compose values: a
+         RemoteViews layout is inflated by the system process and cannot see anything from the
+         app's Compose theme. Kept in step with Paper / Hairline / TerracottaTint in Theme.kt. -->
+    <color name="ticket_paper">#FDF9F2</color>
+    <color name="ticket_hairline">#E2D3BE</color>
+    <color name="ticket_action_fill">#F7E0D0</color>
+    <color name="ticket_ink">#2E2419</color>
+    <color name="ticket_ink_muted">#6F6054</color>
+    <color name="ticket_accent">#B4491B</color>
 </resources>

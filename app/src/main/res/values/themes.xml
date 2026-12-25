@@ -11,4 +11,21 @@
              windowLightNavigationBar to get dark icons, and that is API 27 while this app
              supports 26 — a cream bar with white icons would be worse than no change. -->
     </style>
+
+    <!-- A quick-action chip inside the notification ticket. A style rather than repeated
+         attributes so all five stay identical, and because RemoteViews cannot apply a theme. -->
+    <style name="TicketAction">
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/ticket_action_background</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:textColor">@color/ticket_accent</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
 </resources>
