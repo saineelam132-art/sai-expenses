@@ -24,6 +24,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -58,6 +59,7 @@ import com.expensetracker.core.debt.DebtPlanComparison
 import com.expensetracker.core.debt.PayoffPlan
 import com.expensetracker.core.debt.PlanPick
 import com.expensetracker.core.debt.RatioBand
+import com.expensetracker.core.debt.WhatIf
 import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -81,6 +83,7 @@ fun FamilyScreen(
     var repayTarget by remember { mutableStateOf<FamilyDebtEntity?>(null) }
     var showAddSisterExpense by remember { mutableStateOf(false) }
     var showAllPlans by remember { mutableStateOf(false) }
+    var showWhatIf by remember { mutableStateOf(false) }
     val ratiosById = remember(state.comparison) {
         state.comparison?.ratios.orEmpty().associateBy { it.debtId }
     }
@@ -128,6 +131,7 @@ fun FamilyScreen(
                 inr = inr,
                 onOpenIncomePlan = onOpenIncomePlan,
                 onOpenPlans = { showAllPlans = true },
+                onOpenWhatIf = { showWhatIf = true },
             )
         }
 
@@ -346,6 +350,19 @@ fun FamilyScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showWhatIf) {
+        state.comparison?.let { comparison ->
+            WhatIfDialog(
+                comparison = comparison,
+                current = state.whatIf,
+                inr = inr,
+                onChange = viewModel::setWhatIf,
+                onReset = viewModel::clearWhatIf,
+                onDismiss = { showWhatIf = false },
+            )
         }
     }
 
@@ -757,6 +774,7 @@ private fun PlanPicksCard(
     inr: NumberFormat,
     onOpenIncomePlan: () -> Unit,
     onOpenPlans: () -> Unit,
+    onOpenWhatIf: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showTable by remember { mutableStateOf(false) }
@@ -929,8 +947,11 @@ private fun PlanPicksCard(
                 }
                 TextButton(onClick = onOpenPlans) { Text("All plans") }
             }
-            if (comparison.cheapest.outcome.plan.months.isNotEmpty()) {
-                TextButton(onClick = { showTable = true }) { Text("Month by month") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = onOpenWhatIf) { Text("What if…") }
+                if (comparison.cheapest.outcome.plan.months.isNotEmpty()) {
+                    TextButton(onClick = { showTable = true }) { Text("Month by month") }
+                }
             }
         }
     }
@@ -1257,3 +1278,137 @@ private fun AllPlansDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
+
+/**
+ * The what-if panel: what would change if more money turned up, or less.
+ *
+ * Every plan is re-simulated as the sliders move, so the answer is the real one rather than an
+ * estimate. The scenario is never saved — it is a question being asked, not a fact about the
+ * user's life, and storing it would quietly turn "what if I got a bonus" into "I get a bonus".
+ */
+@Composable
+private fun WhatIfDialog(
+    comparison: DebtPlanComparison,
+    current: WhatIf,
+    inr: NumberFormat,
+    onChange: (WhatIf) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // A lump sum worth asking about is sized against what is actually owed, not a fixed cap.
+    val lumpCeiling = remember(comparison.totalOwed) {
+        comparison.totalOwed
+            .divide(BigDecimal(2), 0, java.math.RoundingMode.CEILING)
+            .toFloat()
+            .coerceIn(50_000f, 1_000_000f)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("What if…") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Nothing here is saved. It only changes what the plans are compared against " +
+                        "while this panel is open.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Text(
+                    "Extra every month: ${inr.format(current.extraMonthly)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Slider(
+                    value = current.extraMonthly.toFloat(),
+                    onValueChange = { onChange(current.copy(extraMonthly = it.toBigDecimalRounded(500))) },
+                    valueRange = 0f..30_000f,
+                    steps = 59,
+                )
+
+                Text(
+                    "One-off, such as a bonus: ${inr.format(current.lumpSum)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Slider(
+                    value = current.lumpSum.toFloat().coerceAtMost(lumpCeiling),
+                    onValueChange = { onChange(current.copy(lumpSum = it.toBigDecimalRounded(5_000))) },
+                    valueRange = 0f..lumpCeiling,
+                    steps = 19,
+                )
+                if (current.lumpSum > BigDecimal.ZERO) {
+                    Text(
+                        "Lands in ${monthText(comparison.cheapest.outcome.plan.months.firstOrNull()?.month ?: YearMonth.now())}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(
+                        checked = current.incomeScale < 1.0,
+                        onCheckedChange = { onChange(current.copy(incomeScale = if (it) 0.8 else 1.0)) },
+                    )
+                    Text("  Income down 20%", style = MaterialTheme.typography.bodyMedium)
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    "Which plans still work",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (!comparison.isFullyAffordable) {
+                    Text(
+                        "Not enough to cover the interest in " +
+                            comparison.unaffordablePhases.joinToString(", ") { it.label } +
+                            ", so nothing clears during those months.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                comparison.plans.forEach { outcome ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            outcome.strategy.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            outcome.debtFreeMonth?.let { monthText(it) } ?: "does not clear",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (outcome.debtFreeMonth == null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                Credit
+                            },
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    "Cheapest under this scenario: ${comparison.cheapest.outcome.strategy.label}, " +
+                        "${inr.format(comparison.cheapest.outcome.totalCost)} in total.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = {
+            TextButton(onClick = onReset, enabled = current.isActive) { Text("Reset") }
+        },
+    )
+}
+
+/** Slider positions snapped to a round rupee figure, because ₹4,837 a month is not a plan. */
+private fun Float.toBigDecimalRounded(step: Int): BigDecimal =
+    BigDecimal((this / step).toInt().toLong() * step.toLong())

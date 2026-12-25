@@ -31,10 +31,12 @@ import com.expensetracker.core.debt.PlannedDebt
 import com.expensetracker.core.debt.RatioThresholds
 import com.expensetracker.core.debt.WhatIf
 import com.expensetracker.core.model.TransactionKind
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -175,10 +177,18 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         PlanInputs(debts, sisterList, phases, incomeSettings, recent)
     }
 
+    /**
+     * Eight plans, each simulated month by month, rebuilt whenever anything changes — including
+     * on every drag of a what-if slider. That is far too much arithmetic for the main thread, so
+     * it runs on [Dispatchers.Default]; conflation then drops the intermediate slider positions
+     * nobody sees anyway.
+     */
     val uiState: StateFlow<FamilyUiState> =
         combine(inputsFlow, tuningFlow, whatIfFlow) { inputs, tuning, whatIf ->
             buildState(inputs, tuning, whatIf)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FamilyUiState())
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FamilyUiState())
 
     private fun buildState(
         inputs: PlanInputs,
