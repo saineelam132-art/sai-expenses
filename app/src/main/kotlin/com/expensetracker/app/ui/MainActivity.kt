@@ -229,16 +229,23 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun readTransactionId(intent: Intent?) {
-        val id = intent?.getLongExtra(EXTRA_OPEN_TRANSACTION_ID, -1L) ?: -1L
-        if (id > 0L) {
-            intent?.removeExtra(EXTRA_OPEN_TRANSACTION_ID)
-            openTransactionRequest.value = DeepLinkRequest(
-                transactionId = id,
-                nonce = ++requestCounter,
-                openSplit = intent.getBooleanExtra(EXTRA_OPEN_SPLIT, false),
-            )
-            intent.removeExtra(EXTRA_OPEN_SPLIT)
-        }
+        // Early return rather than a chain of safe calls: it smart-casts `intent` to non-null for
+        // the rest of the function, so every read below is a plain call.
+        if (intent == null) return
+        val id = intent.getLongExtra(EXTRA_OPEN_TRANSACTION_ID, -1L)
+        if (id <= 0L) return
+
+        // Both extras are read before either is removed. Removing the id first and then reading
+        // the split flag happens to work, but it leaves the order load-bearing for no reason.
+        val openSplit = intent.getBooleanExtra(EXTRA_OPEN_SPLIT, false)
+        intent.removeExtra(EXTRA_OPEN_TRANSACTION_ID)
+        intent.removeExtra(EXTRA_OPEN_SPLIT)
+
+        openTransactionRequest.value = DeepLinkRequest(
+            transactionId = id,
+            nonce = ++requestCounter,
+            openSplit = openSplit,
+        )
     }
 
     companion object {
