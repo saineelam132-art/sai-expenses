@@ -12,6 +12,31 @@ enum class DebtHolder(val displayName: String) {
     FATHER("Father"),
     MOTHER("Mother"),
     ME("Me"),
+    SISTER("Sister"),
+}
+
+/**
+ * Who the money was borrowed from. It changes what the debt behaves like, not just how it is
+ * labelled: a bank will charge for paying early and penalise paying late, an app will do the
+ * same on a shorter fuse, and an informal lender will usually do neither.
+ */
+enum class LenderType(val label: String) {
+    BANK("Bank"),
+    APP("App / NBFC"),
+    INFORMAL("Family or friend"),
+}
+
+/**
+ * Whether the repayment date can move.
+ *
+ * [FIXED_DEADLINE] means something bad happens on a date — a penalty, a default, a called-in
+ * loan. [FLEXIBLE] means the lender will wait, which is the usual arrangement with family. It is
+ * not a judgement about who deserves to be paid; it is the difference between a cost that lands
+ * on a date and one that does not.
+ */
+enum class DebtFlexibility(val label: String) {
+    FIXED_DEADLINE("Fixed deadline"),
+    FLEXIBLE("Flexible"),
 }
 
 /**
@@ -34,20 +59,51 @@ data class FamilyDebtEntity(
     @PrimaryKey val id: String,
     val holder: DebtHolder,
     val lenderName: String,
+    /** What was borrowed. Never changes; [repaidAmount] is what has come off it. */
     val principalAmount: BigDecimal,
     val repaidAmount: BigDecimal = BigDecimal.ZERO,
+    /**
+     * Interest that has been paid separately from principal.
+     *
+     * Needed because the accrued figure is computed from elapsed time, which cannot know that
+     * three months of "vaddi" were handed over in cash. Without it, interest paid in full every
+     * month would still show as a growing pile of arrears.
+     */
+    val interestPaidAmount: BigDecimal = BigDecimal.ZERO,
     val startDate: LocalDate,
+    /** When it must be cleared by, where there is such a date. */
+    val dueDate: LocalDate? = null,
+    /** An alternative to [dueDate] for a loan quoted as "24 months" rather than by date. */
+    val tenureMonths: Int? = null,
     val rateValue: BigDecimal,
     val rateMode: InterestRateMode = InterestRateMode.ANNUAL_PERCENT,
     val compounding: InterestCompounding = InterestCompounding.SIMPLE,
+    val lenderType: LenderType = LenderType.INFORMAL,
+    val flexibility: DebtFlexibility = DebtFlexibility.FLEXIBLE,
+    /** A fixed instalment due every month, where the lender set one. */
+    val minimumPayment: BigDecimal? = null,
+    /** Charged on anything paid above the instalment, as a percentage of the extra. Banks and
+     * apps use this to claw back the interest they expected to earn. */
+    val prepaymentChargePercent: Double = 0.0,
+    /** Charged in any month the instalment is not met in full. */
+    val latePenaltyAmount: BigDecimal = BigDecimal.ZERO,
     val notes: String? = null,
     val isSettled: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis(),
 )
 
+/** The due date, whether it was entered as a date or as a number of months. */
+fun FamilyDebtEntity.resolvedDueDate(): LocalDate? =
+    dueDate ?: tenureMonths?.let { startDate.plusMonths(it.toLong()) }
+
 data class DebtValuation(
     val remainingPrincipal: BigDecimal,
+    /** Interest run up and still unpaid: everything charged since [FamilyDebtEntity.startDate],
+     * less whatever has already been handed over as interest. */
     val accruedInterest: BigDecimal,
+    /** Everything charged since the start, before subtracting what was paid. Used for the
+     * accrued-interest ratio, which asks what this loan has cost, not what is left on it. */
+    val grossAccruedInterest: BigDecimal,
     val totalPayableToday: BigDecimal,
     val monthlyInterestEstimate: BigDecimal,
     val elapsedDays: Long,
@@ -71,6 +127,7 @@ fun FamilyDebtEntity.evaluateAsOf(asOf: LocalDate = LocalDate.now()): DebtValuat
         return DebtValuation(
             remainingPrincipal = BigDecimal.ZERO,
             accruedInterest = BigDecimal.ZERO,
+            grossAccruedInterest = BigDecimal.ZERO,
             totalPayableToday = BigDecimal.ZERO,
             monthlyInterestEstimate = BigDecimal.ZERO,
             elapsedDays = 0L,
@@ -93,13 +150,18 @@ fun FamilyDebtEntity.evaluateAsOf(asOf: LocalDate = LocalDate.now()): DebtValuat
         InterestCompounding.COMPOUND_MONTHLY -> p * ((1.0 + monthlyRateDecimal).pow(months) - 1.0)
     }.coerceAtLeast(0.0)
 
-    val accrued = BigDecimal.valueOf(interestDouble).setScale(2, RoundingMode.HALF_UP)
+    val gross = BigDecimal.valueOf(interestDouble).setScale(2, RoundingMode.HALF_UP)
+    // Interest handed over in cash is not still owed. Without this, a loan whose "vaddi" is paid
+    // every month would show a steadily growing arrears pile that does not exist.
+    val accrued = (gross - interestPaidAmount).coerceAtLeast(BigDecimal.ZERO)
+        .setScale(2, RoundingMode.HALF_UP)
     val monthlyEst = BigDecimal.valueOf(p * monthlyRateDecimal).setScale(2, RoundingMode.HALF_UP)
     val total = (activePrincipal + accrued).setScale(2, RoundingMode.HALF_UP)
 
     return DebtValuation(
         remainingPrincipal = activePrincipal.setScale(2, RoundingMode.HALF_UP),
         accruedInterest = accrued,
+        grossAccruedInterest = gross,
         totalPayableToday = total,
         monthlyInterestEstimate = monthlyEst,
         elapsedDays = days,

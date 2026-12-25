@@ -24,6 +24,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -42,10 +43,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.expensetracker.app.data.db.DebtFlexibility
 import com.expensetracker.app.data.db.DebtHolder
 import com.expensetracker.app.data.db.FamilyDebtEntity
 import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
+import com.expensetracker.app.data.db.LenderType
 import com.expensetracker.app.data.db.annualRatePercent
 import com.expensetracker.app.ui.AppViewModelFactory
 import com.expensetracker.app.ui.theme.Credit
@@ -316,8 +319,8 @@ fun FamilyScreen(
         AddDebtDialog(
             holder = holder,
             onDismiss = { showAddDebtFor = null },
-            onConfirm = { lender, principal, date, rate, mode, comp, notes ->
-                viewModel.addDebt(holder, lender, principal, date, rate, mode, comp, notes)
+            onConfirm = { draft ->
+                viewModel.addDebt(holder, draft)
                 showAddDebtFor = null
             },
         )
@@ -349,7 +352,7 @@ fun FamilyScreen(
 private fun AddDebtDialog(
     holder: DebtHolder,
     onDismiss: () -> Unit,
-    onConfirm: (String, BigDecimal, LocalDate, BigDecimal, InterestRateMode, InterestCompounding, String?) -> Unit,
+    onConfirm: (DebtDraft) -> Unit,
 ) {
     var lender by remember { mutableStateOf("") }
     var principalText by remember { mutableStateOf("") }
@@ -357,11 +360,26 @@ private fun AddDebtDialog(
     var rateText by remember { mutableStateOf("") }
     var rateMode by remember { mutableStateOf(InterestRateMode.MONTHLY_RUPEES_PER_HUNDRED) }
     var compounding by remember { mutableStateOf(InterestCompounding.SIMPLE) }
+    var lenderType by remember { mutableStateOf(LenderType.INFORMAL) }
     var notes by remember { mutableStateOf("") }
+
+    // Everything a bank or app loan needs and an informal one does not. Hidden by default so the
+    // common case — money borrowed from a relative at so much per hundred — stays a short form.
+    var showMore by remember { mutableStateOf(false) }
+    var dueDateText by remember { mutableStateOf("") }
+    var tenureText by remember { mutableStateOf("") }
+    var minimumText by remember { mutableStateOf("") }
+    var prepayText by remember { mutableStateOf("") }
+    var penaltyText by remember { mutableStateOf("") }
+    var interestPaidText by remember { mutableStateOf("") }
+    var fixedDeadline by remember { mutableStateOf(false) }
 
     val principal = principalText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
     val rate = rateText.trim().toBigDecimalOrNull()?.takeIf { it >= BigDecimal.ZERO }
     val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
+    val dueDate = dueDateText.trim().takeIf { it.isNotEmpty() }
+        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val dueDateInvalid = dueDateText.isNotBlank() && dueDate == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -390,9 +408,25 @@ private fun AddDebtDialog(
                     value = dateText,
                     onValueChange = { dateText = it },
                     label = { Text("Start Date (YYYY-MM-DD)") },
+                    isError = date == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Text("Borrowed from", style = MaterialTheme.typography.labelMedium)
+                LenderType.entries.forEach { type ->
+                    FilterChip(
+                        selected = lenderType == type,
+                        onClick = {
+                            lenderType = type
+                            // A bank or an app has a date it expects its money on; a relative
+                            // usually does not. Still editable below either way.
+                            fixedDeadline = type != LenderType.INFORMAL
+                        },
+                        label = { Text(type.label) },
+                    )
+                }
+
                 Text("Interest Rate Mode", style = MaterialTheme.typography.labelMedium)
                 InterestRateMode.entries.forEach { mode ->
                     FilterChip(
@@ -409,6 +443,14 @@ private fun AddDebtDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (rate != null) {
+                    Text(
+                        "That is ${annualRateText(annualRateFrom(rate, rateMode))} a year.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 Text("Interest Type", style = MaterialTheme.typography.labelMedium)
                 InterestCompounding.entries.forEach { comp ->
                     FilterChip(
@@ -417,6 +459,71 @@ private fun AddDebtDialog(
                         label = { Text(comp.label) },
                     )
                 }
+
+                TextButton(onClick = { showMore = !showMore }) {
+                    Text(if (showMore) "Fewer options" else "Due date, EMI, charges")
+                }
+
+                if (showMore) {
+                    OutlinedTextField(
+                        value = dueDateText,
+                        onValueChange = { dueDateText = it },
+                        label = { Text("Due date (YYYY-MM-DD, optional)") },
+                        isError = dueDateInvalid,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = tenureText,
+                        onValueChange = { tenureText = it },
+                        label = { Text("or tenure in months (optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = minimumText,
+                        onValueChange = { minimumText = it },
+                        label = { Text("EMI / minimum per month (₹, optional)") },
+                        supportingText = { Text("Leave blank for a loan where only the interest is due each month.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = prepayText,
+                        onValueChange = { prepayText = it },
+                        label = { Text("Charge for paying early (%, optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = penaltyText,
+                        onValueChange = { penaltyText = it },
+                        label = { Text("Late payment penalty (₹ per month, optional)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = interestPaidText,
+                        onValueChange = { interestPaidText = it },
+                        label = { Text("Interest already paid (₹, optional)") },
+                        supportingText = { Text("Cash handed over as interest. Comes off the accrued figure.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = fixedDeadline, onCheckedChange = { fixedDeadline = it })
+                        Text(
+                            "  Has a hard deadline (something bad happens if it is late)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -427,48 +534,50 @@ private fun AddDebtDialog(
             }
         },
         confirmButton = {
+            val canSave = lender.isNotBlank() && principal != null && rate != null &&
+                date != null && !dueDateInvalid
             Button(
+                enabled = canSave,
                 onClick = {
-                    if (lender.isNotBlank() && principal != null && rate != null && date != null) {
-                        onConfirm(lender, principal, date, rate, rateMode, compounding, notes)
-                    }
+                    if (!canSave) return@Button
+                    onConfirm(
+                        DebtDraft(
+                            lenderName = lender,
+                            principal = principal,
+                            startDate = date,
+                            rateValue = rate,
+                            rateMode = rateMode,
+                            compounding = compounding,
+                            lenderType = lenderType,
+                            flexibility = if (fixedDeadline) {
+                                DebtFlexibility.FIXED_DEADLINE
+                            } else {
+                                DebtFlexibility.FLEXIBLE
+                            },
+                            dueDate = dueDate,
+                            tenureMonths = tenureText.trim().toIntOrNull()?.takeIf { it > 0 },
+                            minimumPayment = minimumText.trim().toBigDecimalOrNull()
+                                ?.takeIf { it > BigDecimal.ZERO },
+                            prepaymentChargePercent = prepayText.trim().toDoubleOrNull()
+                                ?.coerceIn(0.0, 100.0) ?: 0.0,
+                            latePenaltyAmount = penaltyText.trim().toBigDecimalOrNull()
+                                ?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO,
+                            interestPaidAmount = interestPaidText.trim().toBigDecimalOrNull()
+                                ?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO,
+                            notes = notes,
+                        ),
+                    )
                 },
-                enabled = lender.isNotBlank() && principal != null && rate != null && date != null,
             ) { Text("Save Debt") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
-@Composable
-private fun RepayDebtDialog(
-    debt: FamilyDebtEntity,
-    onDismiss: () -> Unit,
-    onConfirm: (BigDecimal) -> Unit,
-) {
-    var amountText by remember { mutableStateOf("") }
-    val amount = amountText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Repay Principal: ${debt.lenderName}") },
-        text = {
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it },
-                label = { Text("Principal Paid Back (₹)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            Button(onClick = { if (amount != null) onConfirm(amount) }, enabled = amount != null) {
-                Text("Record Payment")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+/** The entered rate as a yearly percentage, whichever unit it was typed in. */
+private fun annualRateFrom(rate: BigDecimal, mode: InterestRateMode): Double = when (mode) {
+    InterestRateMode.ANNUAL_PERCENT -> rate.toDouble()
+    InterestRateMode.MONTHLY_RUPEES_PER_HUNDRED -> rate.toDouble() * 12.0
 }
 
 @Composable

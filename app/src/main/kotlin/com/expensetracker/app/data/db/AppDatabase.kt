@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-const val APP_DATABASE_VERSION = 8
+const val APP_DATABASE_VERSION = 9
 
 @Database(
     entities = [
@@ -123,6 +123,33 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Everything the multi-factor payoff comparison needs to know about a debt beyond its
+         * size and rate: who it is owed to, whether the date can move, what paying early or late
+         * costs, and when it is due.
+         *
+         * Every column is added with a default that matches what these debts already were — an
+         * informal, flexible loan with no instalment and no charges — so nothing already entered
+         * changes meaning. New columns only; no row is rewritten.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // SQLite needs a default on a NOT NULL column added to an existing table. The
+                // entity deliberately does not declare @ColumnInfo(defaultValue=...), so Room
+                // does not compare defaults and these stay compatible.
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN interestPaidAmount TEXT NOT NULL DEFAULT '0'")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN lenderType TEXT NOT NULL DEFAULT 'INFORMAL'")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN flexibility TEXT NOT NULL DEFAULT 'FLEXIBLE'")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN prepaymentChargePercent REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN latePenaltyAmount TEXT NOT NULL DEFAULT '0'")
+                // Nullable: absent means "no such date / no instalment", which is the truth for
+                // an informal loan rather than a value worth inventing.
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN dueDate INTEGER")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN tenureMonths INTEGER")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN minimumPayment TEXT")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -130,7 +157,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "expense_tracker.db",
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .build()
                 INSTANCE = instance
                 instance

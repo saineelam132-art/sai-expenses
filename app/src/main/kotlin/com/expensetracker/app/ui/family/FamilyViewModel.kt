@@ -5,11 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.data.db.DebtHolder
 import com.expensetracker.app.data.db.DebtValuation
+import com.expensetracker.app.data.db.DebtFlexibility
 import com.expensetracker.app.data.db.FamilyDebtEntity
 import com.expensetracker.app.data.db.IncomePhaseEntity
 import com.expensetracker.app.data.db.IncomePlanSettingsEntity
 import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
+import com.expensetracker.app.data.db.LenderType
 import com.expensetracker.app.data.db.SisterExpenseEntity
 import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.data.db.evaluateAsOf
@@ -92,6 +94,30 @@ data class FamilyUiState(
     val sisterExpenses: List<SisterExpenseEntity> = emptyList(),
     val sisterThisMonthTotal: BigDecimal = BigDecimal.ZERO,
     val sisterAllTimeTotal: BigDecimal = BigDecimal.ZERO,
+)
+
+/**
+ * Everything the add-debt form collects, in one object.
+ *
+ * A debt now carries enough detail — a due date, an instalment, what paying early or late costs
+ * — that passing it as a dozen positional arguments would be a bug waiting to happen.
+ */
+data class DebtDraft(
+    val lenderName: String,
+    val principal: BigDecimal,
+    val startDate: LocalDate,
+    val rateValue: BigDecimal,
+    val rateMode: InterestRateMode,
+    val compounding: InterestCompounding,
+    val lenderType: LenderType = LenderType.INFORMAL,
+    val flexibility: DebtFlexibility = DebtFlexibility.FLEXIBLE,
+    val dueDate: LocalDate? = null,
+    val tenureMonths: Int? = null,
+    val minimumPayment: BigDecimal? = null,
+    val prepaymentChargePercent: Double = 0.0,
+    val latePenaltyAmount: BigDecimal = BigDecimal.ZERO,
+    val interestPaidAmount: BigDecimal = BigDecimal.ZERO,
+    val notes: String? = null,
 )
 
 class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
@@ -252,29 +278,28 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         )
     }
 
-    fun addDebt(
-        holder: DebtHolder,
-        lenderName: String,
-        principal: BigDecimal,
-        startDate: LocalDate,
-        rateValue: BigDecimal,
-        rateMode: InterestRateMode,
-        compounding: InterestCompounding,
-        notes: String?,
-    ) {
+    fun addDebt(holder: DebtHolder, draft: DebtDraft) {
         viewModelScope.launch {
             runCatching {
                 familyDao.upsertDebt(
                     FamilyDebtEntity(
                         id = UUID.randomUUID().toString(),
                         holder = holder,
-                        lenderName = lenderName.trim(),
-                        principalAmount = principal,
-                        startDate = startDate,
-                        rateValue = rateValue,
-                        rateMode = rateMode,
-                        compounding = compounding,
-                        notes = notes?.takeIf { it.isNotBlank() },
+                        lenderName = draft.lenderName.trim(),
+                        principalAmount = draft.principal,
+                        interestPaidAmount = draft.interestPaidAmount,
+                        startDate = draft.startDate,
+                        dueDate = draft.dueDate,
+                        tenureMonths = draft.tenureMonths,
+                        rateValue = draft.rateValue,
+                        rateMode = draft.rateMode,
+                        compounding = draft.compounding,
+                        lenderType = draft.lenderType,
+                        flexibility = draft.flexibility,
+                        minimumPayment = draft.minimumPayment,
+                        prepaymentChargePercent = draft.prepaymentChargePercent,
+                        latePenaltyAmount = draft.latePenaltyAmount,
+                        notes = draft.notes?.takeIf { it.isNotBlank() },
                     ),
                 )
             }.onFailure { CrashLog.record(app, "addDebt", it) }
