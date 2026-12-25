@@ -5,6 +5,8 @@ import android.util.Log
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.diagnostics.CrashLog
+import com.expensetracker.app.notify.TransactionNotifier
+import com.expensetracker.app.worker.BudgetAlertChecker
 import com.expensetracker.core.capture.CaptureReconciler
 import com.expensetracker.core.capture.MerchantNameQuality
 import com.expensetracker.core.capture.PaymentScreenCapture
@@ -204,10 +206,18 @@ object ScreenCaptureCoordinator {
             val overdue = PendingScreenCaptureStore(context).takeOverdue(System.currentTimeMillis())
             overdue.forEach { capture ->
                 val saved = app.transactionRepository.recordScreenCapture(context, capture)
+                // This was the gap behind "sometimes it notifies, sometimes it doesn't": a payment
+                // seen ONLY on the confirmation screen -- no bank SMS, no app notification inside
+                // the window -- was written silently, because the only call to the notifier lives
+                // in the message pipeline this path never touches. It is also the case that most
+                // deserves an alert: nothing cross-checked it, so it lands flagged for review and
+                // the user needs to know it is waiting.
+                TransactionNotifier.notify(context, saved)
+                BudgetAlertChecker.checkAfterTransaction(context, saved)
                 Log.d(
                     LOG_TAG,
                     "no message matched ${capture.amount} to '${capture.payee}' — " +
-                        "wrote provisional txn #${saved.id} for review",
+                        "wrote provisional txn #${saved.id} for review, and alerted",
                 )
             }
         } catch (c: CancellationException) {
