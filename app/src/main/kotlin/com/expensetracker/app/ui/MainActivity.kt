@@ -52,7 +52,14 @@ import com.expensetracker.app.ui.lock.AppLock
 import com.expensetracker.app.ui.lock.LockCapability
 import com.expensetracker.app.ui.lock.LockScreen
 import com.expensetracker.app.ui.onboarding.AccessibilityConsentScreen
+import com.expensetracker.app.ui.onboarding.CaptureHealthCard
 import com.expensetracker.app.ui.onboarding.PermissionsBanner
+import com.expensetracker.app.ui.onboarding.runsUnrestricted
+import com.expensetracker.app.diagnostics.CaptureHeartbeat
+import com.expensetracker.core.capture.CaptureChannel
+import com.expensetracker.core.capture.CaptureHealth
+import com.expensetracker.core.capture.CaptureHealthRules
+import com.expensetracker.core.capture.MONITORED_CHANNELS
 import com.expensetracker.app.ui.onboarding.hasNotificationPostPermission
 import com.expensetracker.app.ui.onboarding.hasSmsPermission
 import com.expensetracker.app.ui.onboarding.isNotificationListenerEnabled
@@ -116,6 +123,10 @@ class MainActivity : FragmentActivity() {
                 var notifPostGranted by remember { mutableStateOf(hasNotificationPostPermission(this)) }
                 var notifListenerEnabled by remember { mutableStateOf(isNotificationListenerEnabled(this)) }
                 var screenReaderEnabled by remember { mutableStateOf(isPaymentScreenReaderEnabled(this)) }
+                var unrestricted by remember { mutableStateOf(runsUnrestricted(this)) }
+                // remember, or every recomposition subscribes to a brand-new flow.
+                val heartbeatFlow = remember { CaptureHeartbeat.observe(this) }
+                val heartbeats by heartbeatFlow.collectAsState(initial = emptyMap())
 
                 fun requestUnlock() {
                     if (authInProgress) return
@@ -149,6 +160,7 @@ class MainActivity : FragmentActivity() {
                             notifPostGranted = hasNotificationPostPermission(this@MainActivity)
                             notifListenerEnabled = isNotificationListenerEnabled(this@MainActivity)
                             screenReaderEnabled = isPaymentScreenReaderEnabled(this@MainActivity)
+                            unrestricted = runsUnrestricted(this@MainActivity)
                         }
                         // ON_STOP, not ON_PAUSE. Both fire when the app goes to the background or
                         // the screen turns off, which is what should re-lock; but ON_PAUSE also
@@ -211,6 +223,24 @@ class MainActivity : FragmentActivity() {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                             }
+                        },
+                    )
+                    // The banner above asks for what is missing; this says whether what was
+                    // granted is actually still working. They are different questions: a
+                    // permission can read as granted in system settings while the service behind
+                    // it has been stopped, and that is the case that used to fail in silence.
+                    CaptureHealthCard(
+                        health = captureHealth(
+                            smsGranted = smsGranted,
+                            notificationListenerEnabled = notifListenerEnabled,
+                            screenReaderEnabled = screenReaderEnabled,
+                            unrestricted = unrestricted,
+                            heartbeats = heartbeats,
+                        ),
+                        onRequestSms = {
+                            permissionLauncher.launch(
+                                arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS),
+                            )
                         },
                     )
                     AppNavigation(
@@ -416,3 +446,33 @@ fun AppNavigation(
         }
     }
 }
+
+/**
+ * Each channel's permission state and heartbeat, turned into one verdict.
+ *
+ * Kept out of the composable so the mapping from "which permission belongs to which channel" is
+ * readable in one place, rather than threaded through the UI.
+ */
+private fun captureHealth(
+    smsGranted: Boolean,
+    notificationListenerEnabled: Boolean,
+    screenReaderEnabled: Boolean,
+    unrestricted: Boolean,
+    heartbeats: Map<CaptureChannel, Long>,
+    nowMillis: Long = System.currentTimeMillis(),
+): CaptureHealth = CaptureHealth(
+    channels = MONITORED_CHANNELS.map { channel ->
+        CaptureHealthRules.assess(
+            channel = channel,
+            permitted = when (channel) {
+                CaptureChannel.BANK_MESSAGE -> smsGranted
+                CaptureChannel.UPI_APP_NOTIFICATION -> notificationListenerEnabled
+                CaptureChannel.PAYMENT_SCREEN -> screenReaderEnabled
+                CaptureChannel.MANUAL -> true
+            },
+            lastHeardMillis = heartbeats[channel],
+            nowMillis = nowMillis,
+        )
+    },
+    runsUnrestricted = unrestricted,
+)

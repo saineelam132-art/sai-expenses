@@ -5,6 +5,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.capture.TransactionCaptureProcessor
+import com.expensetracker.app.diagnostics.CaptureHeartbeat
+import com.expensetracker.core.capture.CaptureChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -29,6 +31,13 @@ class NotificationCaptureService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName !in RELEVANT_PACKAGES) return
+
+        // Any notification from a UPI app proves the listener is still bound, whether or not it
+        // turns out to describe a payment.
+        val heartbeatContext = applicationContext
+        ExpenseTrackerApp.from(heartbeatContext).applicationScope.launch(Dispatchers.IO) {
+            CaptureHeartbeat.markHeard(heartbeatContext, CaptureChannel.UPI_APP_NOTIFICATION)
+        }
 
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()

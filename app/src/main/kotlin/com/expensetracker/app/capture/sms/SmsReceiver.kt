@@ -6,6 +6,8 @@ import android.content.Intent
 import android.provider.Telephony
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.capture.TransactionCaptureProcessor
+import com.expensetracker.app.diagnostics.CaptureHeartbeat
+import com.expensetracker.core.capture.CaptureChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -33,6 +35,9 @@ class SmsReceiver : BroadcastReceiver() {
 
         app.applicationScope.launch(Dispatchers.IO) {
             try {
+                // Before parsing: an OTP proves the receiver is alive just as well as a bank
+                // alert does, and that is what the health card needs to know.
+                CaptureHeartbeat.markHeard(appContext, CaptureChannel.BANK_MESSAGE)
                 TransactionCaptureProcessor.process(appContext, body, sender)
             } finally {
                 pendingResult.finish()

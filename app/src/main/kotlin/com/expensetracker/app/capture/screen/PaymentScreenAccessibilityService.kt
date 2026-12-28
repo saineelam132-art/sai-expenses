@@ -6,7 +6,9 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.expensetracker.app.ExpenseTrackerApp
+import com.expensetracker.app.diagnostics.CaptureHeartbeat
 import com.expensetracker.app.diagnostics.CrashLog
+import com.expensetracker.core.capture.CaptureChannel
 import com.expensetracker.core.capture.PaymentScreenReader
 import com.expensetracker.core.capture.UpiApp
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,15 @@ class PaymentScreenAccessibilityService : AccessibilityService() {
             val packageName = event?.packageName?.toString() ?: return
             if (packageName !in UpiApp.PACKAGE_NAMES) return
             if (event.eventType !in HANDLED_EVENT_TYPES) return
+
+            // Android delivering this event at all is the proof the health card needs: the
+            // service is still bound and still scoped to this app. Recorded before the throttle
+            // and before the screen is recognised, because a screen that is not a payment
+            // confirmation says nothing about whether the service works.
+            val heartbeatContext = applicationContext
+            ExpenseTrackerApp.from(heartbeatContext).applicationScope.launch(Dispatchers.IO) {
+                CaptureHeartbeat.markHeard(heartbeatContext, CaptureChannel.PAYMENT_SCREEN)
+            }
 
             val now = System.currentTimeMillis()
             if (now - lastReadAtMillis < READ_THROTTLE_MILLIS) return
