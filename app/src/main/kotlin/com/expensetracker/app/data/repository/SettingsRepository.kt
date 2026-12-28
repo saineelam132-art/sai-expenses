@@ -117,7 +117,13 @@ class SettingsRepository(private val context: Context) {
 
     companion object {
         const val DEFAULT_LARGE_TXN_THRESHOLD = 5000.0
-        val DEFAULT_OWN_NAME_VARIANTS = setOf("Neelam Sai Ram Ganesh", "Sai Ram Ganesh")
+        /**
+         * Empty on purpose. These are the names that identify "this is me" as a payee, and they
+         * belong to whoever installed the app — so they are typed into Setup and kept on the
+         * device, never shipped in the source. An existing install keeps whatever it already
+         * stored; a fresh one asks.
+         */
+        val DEFAULT_OWN_NAME_VARIANTS = emptySet<String>()
         private val LARGE_TXN_THRESHOLD = doublePreferencesKey("large_transaction_threshold")
         private val ENCRYPTED_BACKUP_ENABLED = booleanPreferencesKey("encrypted_backup_enabled")
         private val WEEKLY_SUMMARY_ENABLED = booleanPreferencesKey("weekly_summary_enabled")

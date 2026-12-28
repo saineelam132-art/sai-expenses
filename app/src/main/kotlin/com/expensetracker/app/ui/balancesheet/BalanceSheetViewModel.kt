@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.data.db.LedgerSide
 import com.expensetracker.app.data.db.evaluateAsOf
+import com.expensetracker.app.data.db.isMine
 import com.expensetracker.app.diagnostics.CrashLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -90,6 +91,10 @@ class BalanceSheetViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         val today = LocalDate.now()
         val familyLiabilityRows = familyDebts
             .filterNot { it.isSettled }
+            // A debt somebody else repays is not my liability. It stays on the Family tab so the
+            // family picture is complete, but putting it here would understate my net worth by
+            // money I will never hand over.
+            .filter { it.isMine() }
             .map { debt -> debt to debt.evaluateAsOf(today) }
             .filter { (_, valuation) -> valuation.totalPayableToday > BigDecimal.ZERO }
             .map { (debt, valuation) ->

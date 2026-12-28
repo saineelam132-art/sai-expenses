@@ -52,7 +52,10 @@ import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
 import com.expensetracker.app.data.db.SisterExpenseEntity
 import com.expensetracker.app.data.db.LenderType
+import com.expensetracker.app.data.db.RepaidBy
 import com.expensetracker.app.data.db.annualRatePercent
+import com.expensetracker.app.data.db.isMine
+import com.expensetracker.app.data.db.notYetRepaying
 import com.expensetracker.app.data.db.resolvedDueDate
 import com.expensetracker.app.ui.AppViewModelFactory
 import com.expensetracker.app.ui.theme.Caution
@@ -89,59 +92,14 @@ fun FamilyScreen(
     var showWhatIf by remember { mutableStateOf(false) }
     var showCharts by remember { mutableStateOf(false) }
     var showWeights by remember { mutableStateOf(false) }
+    var showMarkPaid by remember { mutableStateOf(false) }
+    var showAddExtra by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
     val ratiosById = remember(state.comparison) {
         state.comparison?.ratios.orEmpty().associateBy { it.debtId }
     }
 
     Column(Modifier.fillMaxSize()) {
-        // Family Total Payable Header Banner
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Total Family Debt (Live Interest)", style = MaterialTheme.typography.labelMedium)
-                    Text(
-                        inr.format(state.combinedFamilyPayable),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Sister (This Month)", style = MaterialTheme.typography.labelSmall)
-                    Text(
-                        inr.format(state.sisterThisMonthTotal),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Credit,
-                    )
-                }
-            }
-        }
-
-        if (state.needsIncomePlan) {
-            IncomeNeededCard(onOpenIncomePlan)
-        }
-        state.comparison?.let { comparison ->
-            PlanPicksCard(
-                comparison = comparison,
-                actual = state.actualVsPlanned,
-                inr = inr,
-                onOpenIncomePlan = onOpenIncomePlan,
-                onOpenPlans = { showAllPlans = true },
-                onOpenWhatIf = { showWhatIf = true },
-                onOpenCharts = { showCharts = true },
-                onOpenWeights = { showWeights = true },
-            )
-        }
-
         TabRow(selectedTabIndex = selectedTab) {
             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Father") })
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Mother") })
@@ -158,6 +116,33 @@ fun FamilyScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Everything above the per-person list scrolls with it. Pinning it
+                // meant the month card squeezed the tabs off a small screen.
+                item { FamilyTotalCard(state, inr) }
+
+                // The one card that answers the question people actually have on the first of the month.
+                // Everything that compares eight orderings on four factors is still here, behind
+                // "Advanced" at the bottom — useful once, not every month.
+                item {
+                    val monthPlan = state.monthPlan
+                    when {
+                        monthPlan == null && state.needsIncomePlan -> IncomeNeededCard(onOpenIncomePlan)
+                        monthPlan != null && monthPlan.hasNoIncome ->
+                            NoIncomeForThisMonthCard(monthPlan.month, onOpenIncomePlan)
+                        monthPlan != null -> ThisMonthCard(
+                            plan = monthPlan,
+                            inr = inr,
+                            onMarkPaid = { showMarkPaid = true },
+                            onAddExtra = { showAddExtra = true },
+                            onOpenIncomePlan = onOpenIncomePlan,
+                        )
+                    }
+                }
+
+                state.monthPlan?.takeIf { !it.hasNoIncome }?.let { monthPlan ->
+                    item { OutlookList(monthPlan, inr) }
+                }
+
                 item {
                     Card(shape = RoundedCornerShape(16.dp)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -235,10 +220,14 @@ fun FamilyScreen(
                     items(debts, key = { it.debt.id }) { item ->
                         val d = item.debt
                         val v = item.valuation
+                        // A debt somebody else repays is dimmed like a settled one: it is on the
+                        // list because it is part of the family picture, not because it is mine
+                        // to pay. It is in no plan and in no net worth figure.
+                        val notMine = !d.isMine()
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (d.isSettled) {
+                                containerColor = if (d.isSettled || notMine) {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                 } else {
                                     MaterialTheme.colorScheme.surface
@@ -267,6 +256,47 @@ fun FamilyScreen(
                                 // The two interest ratios, flagged against the thresholds from
                                 // Settings. A loan that has already cost a fifth of what was
                                 // borrowed should say so where the loan is, not only in a summary.
+                                if (notMine) {
+                                    Text(
+                                        "Repaid by someone else",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (d.notYetRepaying()) {
+                                    Text(
+                                        d.repaymentStartDate?.let {
+                                            "Repayment starts ${it.format(dateFormatter)}" +
+                                                if (d.interestCoveredBySubsidy) {
+                                                    " — interest covered until then"
+                                                } else {
+                                                    ""
+                                                }
+                                        }.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Credit,
+                                    )
+                                }
+                                if (d.pinned) {
+                                    Text(
+                                        "Pinned — paid before the others",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Caution,
+                                    )
+                                }
+                                // Section 6: the instalment that will not finish the job.
+                                state.emiWarnings[d.id]?.let { check ->
+                                    Text(
+                                        "This EMI will not clear the loan in ${check.tenureMonths} " +
+                                            "months. About ${inr.format(check.requiredEmi)} a month " +
+                                            "is needed.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                                 ratiosById[d.id]?.takeIf { !d.isSettled }?.let { ratio ->
                                     Text(
                                         "Interest: ${percent(ratio.accruedRatio)} of what was borrowed so far, " +
@@ -316,8 +346,58 @@ fun FamilyScreen(
                         onRemove = viewModel::deleteSisterExpense,
                     )
                 }
+
+                // The eight-plan comparison, the charts, the what-if panel and the weight
+                // sliders. All still here and still tested — just not the first thing you
+                // see every month, which is what they had become.
+                item {
+                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        Text(if (showAdvanced) "Hide advanced" else "Advanced")
+                    }
+                }
+                if (showAdvanced) {
+                    item {
+                        state.comparison?.let { comparison ->
+                            PlanPicksCard(
+                                comparison = comparison,
+                                actual = state.actualVsPlanned,
+                                inr = inr,
+                                onOpenIncomePlan = onOpenIncomePlan,
+                                onOpenPlans = { showAllPlans = true },
+                                onOpenWhatIf = { showWhatIf = true },
+                                onOpenCharts = { showCharts = true },
+                                onOpenWeights = { showWeights = true },
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showMarkPaid) {
+        state.monthPlan?.let { monthPlan ->
+            MarkMonthPaidDialog(
+                plan = monthPlan,
+                inr = inr,
+                onConfirm = { draft ->
+                    viewModel.markMonthPaid(draft)
+                    showMarkPaid = false
+                },
+                onDismiss = { showMarkPaid = false },
+            )
+        }
+    }
+
+    if (showAddExtra) {
+        AddExtraMoneyDialog(
+            targetDebtName = state.monthPlan?.target?.debtName,
+            onConfirm = { amount, type, note ->
+                viewModel.addExtraMoney(amount, type, note, state.monthPlan?.target?.debtId)
+                showAddExtra = false
+            },
+            onDismiss = { showAddExtra = false },
+        )
     }
 
     if (showWeights) {
@@ -412,6 +492,10 @@ private fun AddDebtDialog(
     var penaltyText by remember { mutableStateOf("") }
     var interestPaidText by remember { mutableStateOf("") }
     var fixedDeadline by remember { mutableStateOf(false) }
+    var repaidByMe by remember { mutableStateOf(true) }
+    var pinned by remember { mutableStateOf(false) }
+    var subsidy by remember { mutableStateOf(false) }
+    var repaymentStartText by remember { mutableStateOf("") }
 
     val principal = principalText.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
     val rate = rateText.trim().toBigDecimalOrNull()?.takeIf { it >= BigDecimal.ZERO }
@@ -419,6 +503,9 @@ private fun AddDebtDialog(
     val dueDate = dueDateText.trim().takeIf { it.isNotEmpty() }
         ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
     val dueDateInvalid = dueDateText.isNotBlank() && dueDate == null
+    val repaymentStart = repaymentStartText.trim().takeIf { it.isNotEmpty() }
+        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val repaymentStartInvalid = repaymentStartText.isNotBlank() && repaymentStart == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -451,6 +538,33 @@ private fun AddDebtDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = repaidByMe, onCheckedChange = { repaidByMe = it })
+                    Column {
+                        Text(
+                            if (repaidByMe) "  I repay this" else "  Someone else repays it",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "  Kept off your plan and your net worth when someone else pays it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = pinned, onCheckedChange = { pinned = it })
+                    Column {
+                        Text("  Pay this one first", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "  For a lender who will not wait, whatever the rates say.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
                 Text("Borrowed from", style = MaterialTheme.typography.labelMedium)
                 LenderType.entries.forEach { type ->
@@ -546,6 +660,31 @@ private fun AddDebtDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
+                        value = repaymentStartText,
+                        onValueChange = { repaymentStartText = it },
+                        label = { Text("Repayment starts (YYYY-MM-DD, optional)") },
+                        supportingText = {
+                            Text("Leave blank if you are already repaying it. Before this date nothing is due.")
+                        },
+                        isError = repaymentStartInvalid,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = subsidy, onCheckedChange = { subsidy = it })
+                        Column {
+                            Text(
+                                "  Interest covered until then",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "  Someone else pays the interest until repayment starts, so none of it is yours.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    OutlinedTextField(
                         value = interestPaidText,
                         onValueChange = { interestPaidText = it },
                         label = { Text("Interest already paid (₹, optional)") },
@@ -574,7 +713,7 @@ private fun AddDebtDialog(
         },
         confirmButton = {
             val canSave = lender.isNotBlank() && principal != null && rate != null &&
-                date != null && !dueDateInvalid
+                date != null && !dueDateInvalid && !repaymentStartInvalid
             Button(
                 enabled = canSave,
                 onClick = {
@@ -603,6 +742,10 @@ private fun AddDebtDialog(
                                 ?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO,
                             interestPaidAmount = interestPaidText.trim().toBigDecimalOrNull()
                                 ?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO,
+                            repaidBy = if (repaidByMe) RepaidBy.ME else RepaidBy.OTHER,
+                            repaymentStartDate = repaymentStart,
+                            interestCoveredBySubsidy = subsidy,
+                            pinned = pinned,
                             notes = notes,
                         ),
                     )
@@ -724,7 +867,7 @@ private fun AddSisterExpenseDialog(
 @Composable
 private fun IncomeNeededCard(onOpenIncomePlan: () -> Unit) {
     Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
     ) {
@@ -764,7 +907,7 @@ private fun PlanPicksCard(
     var showTable by remember { mutableStateOf(false) }
 
     Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (comparison.isFullyAffordable) {
@@ -1634,4 +1777,49 @@ private fun weightWord(value: Double): String = when {
     value < 0.9 -> "somewhat"
     value < 1.3 -> "a lot"
     else -> "above all else"
+}
+
+/** The family-wide total, at the top of whichever person's tab is open. */
+@Composable
+private fun FamilyTotalCard(state: FamilyUiState, inr: NumberFormat) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Total Family Debt (Live Interest)", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        inr.format(state.combinedFamilyPayable),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Sister (This Month)", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        inr.format(state.sisterThisMonthTotal),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Credit,
+                    )
+                }
+            }
+            ExtraMoneyTotals(
+                totals = state.extraMoney
+                    .groupBy { it.type }
+                    .mapValues { (_, rows) ->
+                        rows.fold(BigDecimal.ZERO) { sum, row -> sum + row.amount }
+                    },
+                inr = inr,
+            )
+        }
+    }
 }

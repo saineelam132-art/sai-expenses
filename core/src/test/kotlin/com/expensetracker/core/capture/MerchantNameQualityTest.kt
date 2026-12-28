@@ -94,17 +94,17 @@ class MerchantNameQualityTest {
         // Defence in depth for the screen-reader bug: even if a date reaches this function, it
         // must never win against a payee the bank actually named.
         assertEquals(
-            "Ganeshwar Reddy",
+            "Meera Krishnan",
             MerchantNameQuality.preferred(
-                fromMessage = "Ganeshwar Reddy",
+                fromMessage = "Meera Krishnan",
                 fromScreen = "03 December 2026 at 10:29 PM",
             ),
         )
         // And it must not beat even a VPA, which is at least a real payee.
         assertEquals(
-            "ganeshwarreddy@ybl",
+            "meerakrishnan@ybl",
             MerchantNameQuality.preferred(
-                fromMessage = "ganeshwarreddy@ybl",
+                fromMessage = "meerakrishnan@ybl",
                 fromScreen = "03 December 2026 at 10:29 PM",
             ),
         )
@@ -117,7 +117,7 @@ class MerchantNameQualityTest {
         assertTrue(MerchantNameQuality.isDateOrTime("22:29"))
         assertTrue(MerchantNameQuality.isDateOrTime("3 Dec 2026"))
 
-        assertFalse(MerchantNameQuality.isDateOrTime("Ganeshwar Reddy"))
+        assertFalse(MerchantNameQuality.isDateOrTime("Meera Krishnan"))
         assertFalse(MerchantNameQuality.isDateOrTime("Cafe 1947"))
         assertFalse(MerchantNameQuality.isDateOrTime("Bangalore Iyengar Bakery"))
         // A month name on its own is a perfectly good shop name.

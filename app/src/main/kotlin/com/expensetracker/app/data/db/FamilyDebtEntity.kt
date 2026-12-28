@@ -34,6 +34,18 @@ enum class LenderType(val label: String) {
  * not a judgement about who deserves to be paid; it is the difference between a cost that lands
  * on a date and one that does not.
  */
+/**
+ * Who actually hands over the money each month.
+ *
+ * [OTHER] is for a debt that sits in the family's books but that someone else repays. It is not
+ * a smaller version of mine: it is excluded from the plan and from my net worth entirely, because
+ * including it would make both numbers wrong in the same direction.
+ */
+enum class RepaidBy(val label: String) {
+    ME("I repay this"),
+    OTHER("Someone else repays it"),
+}
+
 enum class DebtFlexibility(val label: String) {
     FIXED_DEADLINE("Fixed deadline"),
     FLEXIBLE("Flexible"),
@@ -87,10 +99,40 @@ data class FamilyDebtEntity(
     val prepaymentChargePercent: Double = 0.0,
     /** Charged in any month the instalment is not met in full. */
     val latePenaltyAmount: BigDecimal = BigDecimal.ZERO,
+    val repaidBy: RepaidBy = RepaidBy.ME,
+    /**
+     * When repayment actually begins, for a loan with a holiday before the first instalment.
+     * Before it, the debt has no minimum and is not a target for spare money.
+     */
+    val repaymentStartDate: LocalDate? = null,
+    /**
+     * True for a loan whose interest someone else covers until repayment begins — a subsidy.
+     * While it holds, the interest is not money I owe. From [repaymentStartDate] onwards the
+     * interest runs normally on whatever principal is left.
+     */
+    val interestCoveredBySubsidy: Boolean = false,
+    /**
+     * Paid before everything else, whatever the arithmetic says. For the lender who will not
+     * wait, where the cost of being late is not a number.
+     */
+    val pinned: Boolean = false,
     val notes: String? = null,
     val isSettled: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis(),
 )
+
+/** True while this debt's repayment has not begun yet. */
+fun FamilyDebtEntity.notYetRepaying(asOf: LocalDate = LocalDate.now()): Boolean {
+    val start = repaymentStartDate ?: return false
+    return asOf < start
+}
+
+/** True while someone else is covering this debt's interest, so none of it is owed by me. */
+fun FamilyDebtEntity.interestIsCovered(asOf: LocalDate = LocalDate.now()): Boolean =
+    interestCoveredBySubsidy && notYetRepaying(asOf)
+
+/** True for a debt that belongs in my plan and my net worth. */
+fun FamilyDebtEntity.isMine(): Boolean = repaidBy == RepaidBy.ME
 
 /** The due date, whether it was entered as a date or as a number of months. */
 fun FamilyDebtEntity.resolvedDueDate(): LocalDate? =
@@ -134,7 +176,23 @@ fun FamilyDebtEntity.evaluateAsOf(asOf: LocalDate = LocalDate.now()): DebtValuat
         )
     }
 
-    val days = ChronoUnit.DAYS.between(startDate, asOf).coerceAtLeast(0L)
+    // While a subsidy covers the interest, none of it is mine. Charging it and then forgiving it
+    // later would show a balance that nobody ever has to pay.
+    if (interestIsCovered(asOf)) {
+        return DebtValuation(
+            remainingPrincipal = activePrincipal.setScale(2, RoundingMode.HALF_UP),
+            accruedInterest = BigDecimal.ZERO,
+            grossAccruedInterest = BigDecimal.ZERO,
+            totalPayableToday = activePrincipal.setScale(2, RoundingMode.HALF_UP),
+            monthlyInterestEstimate = BigDecimal.ZERO,
+            elapsedDays = 0L,
+        )
+    }
+
+    // Interest on a subsidised loan starts at repayment, not at disbursement: the covered years
+    // are not arrears that appear the day the subsidy ends.
+    val interestFrom = if (interestCoveredBySubsidy) repaymentStartDate ?: startDate else startDate
+    val days = ChronoUnit.DAYS.between(interestFrom, asOf).coerceAtLeast(0L)
     val annualRateDecimal: Double = when (rateMode) {
         InterestRateMode.ANNUAL_PERCENT -> rateValue.toDouble() / 100.0
         InterestRateMode.MONTHLY_RUPEES_PER_HUNDRED -> (rateValue.toDouble() * 12.0) / 100.0

@@ -89,7 +89,34 @@ data class PlannedDebt(
     val prepaymentChargePercent: Double = 0.0,
     /** Charged in any month the instalment is not met in full. */
     val latePenaltyAmount: BigDecimal = BigDecimal.ZERO,
+    /**
+     * Paid before everything else, whatever the rates say.
+     *
+     * For the lender who will not wait. The cost of being late there is a relationship, which is
+     * not a number the arithmetic can weigh, so the user pins it instead and the plan obeys.
+     */
+    val pinned: Boolean = false,
+    /**
+     * When repayment begins, for a loan with a holiday first. Null means it has already begun.
+     * Before it, the debt owes no minimum and cannot be a target for spare money.
+     */
+    val repaymentStartMonth: YearMonth? = null,
+    /**
+     * True when someone else covers the interest until [repaymentStartMonth]. Until then the
+     * debt costs nothing at all; from that month the interest runs normally on what is left.
+     */
+    val interestCoveredUntilStart: Boolean = false,
 ) {
+    /** True while repayment has not begun: no minimum due, and not a target. */
+    fun isDormantIn(month: YearMonth): Boolean {
+        val start = repaymentStartMonth ?: return false
+        return month < start
+    }
+
+    /** True while the interest is somebody else's problem. */
+    fun interestIsCoveredIn(month: YearMonth): Boolean =
+        interestCoveredUntilStart && isDormantIn(month)
+
     val monthlyRate: BigDecimal
         get() = BigDecimal.valueOf(annualRatePercent / 1200.0)
 

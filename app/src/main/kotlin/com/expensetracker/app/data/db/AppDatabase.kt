@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-const val APP_DATABASE_VERSION = 9
+const val APP_DATABASE_VERSION = 10
 
 @Database(
     entities = [
@@ -26,6 +26,7 @@ const val APP_DATABASE_VERSION = 9
         SisterExpenseEntity::class,
         IncomePhaseEntity::class,
         IncomePlanSettingsEntity::class,
+        ExtraMoneyEntity::class,
     ],
     version = APP_DATABASE_VERSION,
     exportSchema = false,
@@ -44,6 +45,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun customCategoryDao(): CustomCategoryDao
     abstract fun familyDao(): FamilyDao
     abstract fun incomePlanDao(): IncomePlanDao
+    abstract fun extraMoneyDao(): ExtraMoneyDao
 
     companion object {
         @Volatile
@@ -150,6 +152,45 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * What the simple monthly plan needs: who actually repays each debt, when repayment
+         * begins, whether a subsidy covers the interest until then, which debt jumps the queue,
+         * the cushion to build before any extra goes at the debts, and a log of money that
+         * arrived outside the monthly income.
+         *
+         * Columns only. Every NOT NULL one defaults to what these debts already meant — mine,
+         * repaying now, no subsidy, not pinned, no cushion — so nothing already entered changes
+         * meaning and no row is rewritten.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN repaidBy TEXT NOT NULL DEFAULT 'ME'")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN interestCoveredBySubsidy INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+                // Nullable: no repayment-start date means repayment has already begun, which is
+                // true of every debt entered before this migration.
+                db.execSQL("ALTER TABLE family_debts ADD COLUMN repaymentStartDate INTEGER")
+
+                db.execSQL("ALTER TABLE income_plan_settings ADD COLUMN cushionTarget TEXT NOT NULL DEFAULT '0'")
+                db.execSQL("ALTER TABLE income_plan_settings ADD COLUMN cushionSaved TEXT NOT NULL DEFAULT '0'")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS extra_money (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        amount TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        note TEXT,
+                        receivedOn INTEGER NOT NULL,
+                        appliedToDebtId TEXT,
+                        appliedToDebtName TEXT,
+                        createdAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -157,7 +198,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "expense_tracker.db",
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .build()
                 INSTANCE = instance
                 instance

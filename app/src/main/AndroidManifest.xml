@@ -115,6 +115,14 @@
         opening the app). Not exported: only this app's own notifications send to it, and an
         exported receiver would let any app on the device re-categorize the user's transactions.
         -->
+        <!--
+        Fires on the 1st of each month to say this month's debt plan is ready. Not exported: only
+        this app's own alarm starts it.
+        -->
+        <receiver
+            android:name=".notify.MonthlyPlanReminderReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".notify.TransactionActionReceiver"
             android:exported="false" />

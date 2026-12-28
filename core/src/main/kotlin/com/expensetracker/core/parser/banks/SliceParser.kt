@@ -9,7 +9,7 @@ import com.expensetracker.core.parser.TransactionParser
 /**
  * "slice" (a card/lending fintech app) SMS. Uses "sent"/"received" like Kotak's app, but from a
  * different sender, so it needs its own identifier rather than extending KotakParser. Covers:
- *  "Rs. 297 sent from a/c xx7003 on 17-Jul-26 to Neelam Sai Ram Ganesh (UPI Ref: 619880922297).
+ *  "Rs. <amount> sent from a/c xx<last four> on <date> to <account holder> (UPI Ref: <reference>).
  *   Not you? Call 08048329999 - slice"
  *  "Rs. 2,000 received in A/c xx7003 on 25-Aug-26 from NORTH EAST SMALL FINANCE BANK via IMPS
  *   (Ref ID: 623701181758). Avl. Bal. Rs. 2,000.05 - slice"

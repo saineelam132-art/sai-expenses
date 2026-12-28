@@ -179,7 +179,7 @@ class PaymentScreenReaderTest {
 
     @Test
     fun `the payment timestamp is never mistaken for the payee`() {
-        // The real bug, from a real screenshot: a 1 rupee payment to Ganeshwar Reddy was filed
+        // The bug this was written for: a small payment to a person was filed
         // under "03 December 2026 at 10:29 PM", because the timestamp line passed every check --
         // it has letters, it is not an amount, it is not a handle -- and the fallback took the
         // first line that did.
@@ -188,14 +188,14 @@ class PaymentScreenReaderTest {
             listOf(
                 "Payment Successful",
                 "\u20b91",
-                "Ganeshwar Reddy",
+                "Meera Krishnan",
                 "03 December 2026 at 10:29 PM",
                 "Transaction ID T2512032229456789",
                 "Done",
             ),
             now,
         )!!
-        assertEquals("Ganeshwar Reddy", capture.payee)
+        assertEquals("Meera Krishnan", capture.payee)
     }
 
     @Test
@@ -244,10 +244,10 @@ class PaymentScreenReaderTest {
     fun `the payee is found even when it is not the first plausible line`() {
         val capture = PaymentScreenReader.read(
             UpiApp.GOOGLE_PAY.packageName,
-            listOf("Completed", "\u20b9250", "Banking name", "Ganeshwar Reddy", "Done"),
+            listOf("Completed", "\u20b9250", "Banking name", "Meera Krishnan", "Done"),
             now,
         )!!
-        assertEquals("Ganeshwar Reddy", capture.payee)
+        assertEquals("Meera Krishnan", capture.payee)
     }
 
     @Test

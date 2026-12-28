@@ -6,22 +6,31 @@ import com.expensetracker.app.ExpenseTrackerApp
 import com.expensetracker.app.data.db.DebtFlexibility
 import com.expensetracker.app.data.db.DebtHolder
 import com.expensetracker.app.data.db.DebtValuation
+import com.expensetracker.app.data.db.ExtraMoneyEntity
+import com.expensetracker.app.data.db.ExtraMoneyType
 import com.expensetracker.app.data.db.FamilyDebtEntity
 import com.expensetracker.app.data.db.IncomePhaseEntity
 import com.expensetracker.app.data.db.IncomePlanSettingsEntity
 import com.expensetracker.app.data.db.InterestCompounding
 import com.expensetracker.app.data.db.InterestRateMode
 import com.expensetracker.app.data.db.LenderType
+import com.expensetracker.app.data.db.RepaidBy
+import com.expensetracker.app.data.db.isMine
 import com.expensetracker.app.data.db.SisterExpenseEntity
 import com.expensetracker.app.data.db.TransactionEntity
 import com.expensetracker.app.data.db.annualRatePercent
 import com.expensetracker.app.data.db.evaluateAsOf
+import com.expensetracker.app.data.db.interestIsCovered
 import com.expensetracker.app.data.db.resolvedDueDate
 import com.expensetracker.app.diagnostics.CrashLog
 import com.expensetracker.core.debt.Accrual
 import com.expensetracker.core.debt.DebtOwner
 import com.expensetracker.core.debt.DebtPlanComparer
+import com.expensetracker.core.debt.CushionPlan
 import com.expensetracker.core.debt.DebtPlanComparison
+import com.expensetracker.core.debt.EmiCheck
+import com.expensetracker.core.debt.MonthPlan
+import com.expensetracker.core.debt.MonthPlanner
 import com.expensetracker.core.debt.Flexibility
 import com.expensetracker.core.debt.IncomePhase
 import com.expensetracker.core.debt.IncomePlan
@@ -36,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -86,6 +96,12 @@ data class ActualVsPlanned(
 }
 
 data class FamilyUiState(
+    /** The one card that matters: what to pay this month, from today's balances. */
+    val monthPlan: MonthPlan? = null,
+    val cushion: CushionPlan = CushionPlan.NONE,
+    val extraMoney: List<ExtraMoneyEntity> = emptyList(),
+    /** Debts whose entered instalment will not clear them in their stated tenure. */
+    val emiWarnings: Map<String, EmiCheck.Result> = emptyMap(),
     val comparison: DebtPlanComparison? = null,
     val planStartMonth: YearMonth = YearMonth.now(),
     /** True when there are debts to plan but no income has been entered yet. */
@@ -117,6 +133,10 @@ data class DebtDraft(
     val prepaymentChargePercent: Double = 0.0,
     val latePenaltyAmount: BigDecimal = BigDecimal.ZERO,
     val interestPaidAmount: BigDecimal = BigDecimal.ZERO,
+    val repaidBy: RepaidBy = RepaidBy.ME,
+    val repaymentStartDate: LocalDate? = null,
+    val interestCoveredBySubsidy: Boolean = false,
+    val pinned: Boolean = false,
     val notes: String? = null,
 )
 
@@ -133,6 +153,15 @@ private data class PlanInputs(
     val phases: List<IncomePhaseEntity>,
     val incomeSettings: IncomePlanSettingsEntity?,
     val recentTransactions: List<TransactionEntity>,
+)
+
+/** What "Mark this month paid" is about to record. Every figure is editable before it lands. */
+data class MonthPaymentDraft(
+    /** Debt id to the interest actually handed over. */
+    val interestPaid: Map<String, BigDecimal>,
+    val extraDebtId: String?,
+    val extraAmount: BigDecimal,
+    val addedToCushion: BigDecimal,
 )
 
 class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
@@ -184,8 +213,13 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
      * nobody sees anyway.
      */
     val uiState: StateFlow<FamilyUiState> =
-        combine(inputsFlow, tuningFlow, whatIfFlow) { inputs, tuning, whatIf ->
-            buildState(inputs, tuning, whatIf)
+        combine(
+            inputsFlow,
+            tuningFlow,
+            whatIfFlow,
+            app.database.extraMoneyDao().observeAll(),
+        ) { inputs, tuning, whatIf, extraMoney ->
+            buildState(inputs, tuning, whatIf, extraMoney)
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FamilyUiState())
@@ -194,6 +228,7 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         inputs: PlanInputs,
         tuning: PlanTuning,
         whatIf: WhatIf,
+        extraMoney: List<ExtraMoneyEntity>,
     ): FamilyUiState {
         val today = LocalDate.now()
         val startMonth = YearMonth.from(today)
@@ -201,7 +236,30 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
 
         val income = toIncomePlan(inputs.phases, inputs.incomeSettings)
         val active = inputs.debts.filterNot { it.isSettled }
-        val planned = active.map { it.toPlannedDebt(today) }
+        // A debt somebody else repays is not mine to plan for, and counting it would overstate
+        // both what I owe each month and what I am worth.
+        val mine = active.filter { it.isMine() }
+        val planned = mine.map { it.toPlannedDebt(today) }
+
+        val cushion = CushionPlan(
+            target = inputs.incomeSettings?.cushionTarget ?: BigDecimal.ZERO,
+            saved = inputs.incomeSettings?.cushionSaved ?: BigDecimal.ZERO,
+        )
+        val monthPlan = if (income != null && planned.isNotEmpty()) {
+            MonthPlanner.build(planned, income, cushion, startMonth)
+        } else {
+            null
+        }
+
+        val emiWarnings = mine.mapNotNull { debt ->
+            val valuation = debt.evaluateAsOf(today)
+            EmiCheck.check(
+                principal = valuation.remainingPrincipal,
+                annualRatePercent = debt.annualRatePercent(),
+                tenureMonths = debt.tenureMonths,
+                enteredEmi = debt.minimumPayment,
+            )?.takeIf { !it.isEnough }?.let { debt.id to it }
+        }.toMap()
         val comparison = if (income != null && planned.isNotEmpty()) {
             DebtPlanComparer.compare(
                 debts = planned,
@@ -244,6 +302,10 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             .fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
 
         return FamilyUiState(
+            monthPlan = monthPlan,
+            cushion = cushion,
+            extraMoney = extraMoney,
+            emiWarnings = emiWarnings,
             comparison = comparison,
             planStartMonth = startMonth,
             needsIncomePlan = planned.isNotEmpty() && income == null,
@@ -276,7 +338,11 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             owner = holder.toOwner(),
             originalPrincipal = principalAmount,
             principal = if (compounds) valuation.totalPayableToday else valuation.remainingPrincipal,
-            openArrears = if (compounds) BigDecimal.ZERO else valuation.accruedInterest,
+            openArrears = if (compounds || interestIsCovered(today)) {
+                BigDecimal.ZERO
+            } else {
+                valuation.accruedInterest
+            },
             interestChargedSoFar = valuation.grossAccruedInterest,
             annualRatePercent = annualRatePercent(),
             accrual = if (compounds) Accrual.COMPOUNDING else Accrual.SIMPLE,
@@ -293,6 +359,9 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             minimumPayment = minimumPayment,
             prepaymentChargePercent = prepaymentChargePercent,
             latePenaltyAmount = latePenaltyAmount,
+            pinned = pinned,
+            repaymentStartMonth = repaymentStartDate?.let { YearMonth.from(it) },
+            interestCoveredUntilStart = interestCoveredBySubsidy,
         )
     }
 
@@ -419,10 +488,126 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
                         minimumPayment = draft.minimumPayment,
                         prepaymentChargePercent = draft.prepaymentChargePercent,
                         latePenaltyAmount = draft.latePenaltyAmount,
+                        repaidBy = draft.repaidBy,
+                        repaymentStartDate = draft.repaymentStartDate,
+                        interestCoveredBySubsidy = draft.interestCoveredBySubsidy,
+                        pinned = draft.pinned,
                         notes = draft.notes?.takeIf { it.isNotBlank() },
                     ),
                 )
             }.onFailure { CrashLog.record(app, "addDebt", it) }
+        }
+    }
+
+    /**
+     * Puts a payment against a debt the way a payment actually works: this month's interest and
+     * any older arrears first, then whatever is left off the principal.
+     *
+     * Paying principal while interest is outstanding would show the debt shrinking while the
+     * arrears quietly grew, which is the opposite of what happened.
+     */
+    private suspend fun applyPayment(debt: FamilyDebtEntity, amount: BigDecimal) {
+        if (amount <= BigDecimal.ZERO) return
+        val valuation = debt.evaluateAsOf(LocalDate.now())
+        val toArrears = valuation.accruedInterest.min(amount).max(BigDecimal.ZERO)
+        val toPrincipal = (amount - toArrears).max(BigDecimal.ZERO)
+        val newRepaid = debt.repaidAmount + toPrincipal
+
+        familyDao.upsertDebt(
+            debt.copy(
+                interestPaidAmount = debt.interestPaidAmount + toArrears,
+                repaidAmount = newRepaid,
+                isSettled = newRepaid >= debt.principalAmount,
+            ),
+        )
+    }
+
+    /**
+     * Records what was actually paid this month, so next month starts from real balances.
+     *
+     * The plan is never carried forward. Pay less than it asked and next month's plan simply
+     * sees a bigger balance; pay more and it sees a smaller one. That is the whole reason the
+     * card is rebuilt from the database each time rather than stored.
+     */
+    fun markMonthPaid(draft: MonthPaymentDraft) {
+        viewModelScope.launch {
+            runCatching {
+                val byId = familyDao.observeAllDebts().first().associateBy { it.id }
+
+                draft.interestPaid.forEach { (debtId, amount) ->
+                    val debt = byId[debtId] ?: return@forEach
+                    if (amount > BigDecimal.ZERO) {
+                        familyDao.upsertDebt(
+                            debt.copy(interestPaidAmount = debt.interestPaidAmount + amount),
+                        )
+                    }
+                }
+
+                draft.extraDebtId?.let { id ->
+                    // Re-read: the interest payments above already changed this row.
+                    val debt = familyDao.observeAllDebts().first().firstOrNull { it.id == id }
+                    if (debt != null) applyPayment(debt, draft.extraAmount)
+                }
+
+                if (draft.addedToCushion > BigDecimal.ZERO) {
+                    val settings = incomePlanDao.observeSettings().first()
+                    if (settings != null) {
+                        incomePlanDao.upsertSettings(
+                            settings.copy(cushionSaved = settings.cushionSaved + draft.addedToCushion),
+                        )
+                    }
+                }
+            }.onFailure { CrashLog.record(app, "markMonthPaid", it) }
+        }
+    }
+
+    /**
+     * Logs money that arrived outside the monthly income and puts it straight against the debt
+     * the plan is already targeting.
+     *
+     * Logged after the fact, never forecast. A payoff date resting on an IPO that has not paid
+     * out is a wish with a date on it.
+     */
+    fun addExtraMoney(
+        amount: BigDecimal,
+        type: ExtraMoneyType,
+        note: String?,
+        targetDebtId: String?,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                val debt = targetDebtId?.let { id ->
+                    familyDao.observeAllDebts().first().firstOrNull { it.id == id }
+                }
+                if (debt != null) applyPayment(debt, amount)
+
+                app.database.extraMoneyDao().upsert(
+                    ExtraMoneyEntity(
+                        id = UUID.randomUUID().toString(),
+                        amount = amount,
+                        type = type,
+                        note = note?.takeIf { it.isNotBlank() },
+                        receivedOn = LocalDate.now(),
+                        appliedToDebtId = debt?.id,
+                        appliedToDebtName = debt?.lenderName,
+                    ),
+                )
+            }.onFailure { CrashLog.record(app, "addExtraMoney", it) }
+        }
+    }
+
+    fun setCushion(target: BigDecimal, saved: BigDecimal) {
+        viewModelScope.launch {
+            runCatching {
+                val settings = incomePlanDao.observeSettings().first()
+                    ?: IncomePlanSettingsEntity(monthlyLivingCost = BigDecimal.ZERO)
+                incomePlanDao.upsertSettings(
+                    settings.copy(
+                        cushionTarget = target.max(BigDecimal.ZERO),
+                        cushionSaved = saved.max(BigDecimal.ZERO),
+                    ),
+                )
+            }.onFailure { CrashLog.record(app, "setCushion", it) }
         }
     }
 

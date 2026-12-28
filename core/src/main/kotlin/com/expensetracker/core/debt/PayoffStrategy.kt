@@ -50,6 +50,15 @@ enum class PayoffStrategy(val label: String, val idea: String) {
         "Clear the debts that charge you for being late, or that have a hard deadline.",
     ),
 
+    /**
+     * What the "This month" card follows: anything pinned, then the dearest money, ties to the
+     * smaller balance, and nothing that charges no interest until everything else is gone.
+     */
+    SIMPLE_PLAN(
+        "This month's plan",
+        "Pinned debts first, then the highest rate, with interest-free debts left until last.",
+    ),
+
     /** The only one that reflects a judgement rather than a rule. */
     WEIGHTED(
         "My weighting",

@@ -32,6 +32,9 @@ class FriendReminderBootReceiver : BroadcastReceiver() {
             return
         }
 
+        // Every alarm is lost on reboot, this one included.
+        MonthlyPlanReminder.scheduleNext(context.applicationContext)
+
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val reminders = app.database.transactionDao().getActiveFriendReminders()

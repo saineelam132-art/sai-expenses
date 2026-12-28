@@ -29,6 +29,8 @@ data class PlanMonth(
     val targetDebtName: String?,
     /** What actually came off the target, after any charge for paying early. */
     val extraToTarget: BigDecimal,
+    /** Put aside towards the emergency fund this month, before any debt saw a rupee. */
+    val toCushion: BigDecimal,
     /** Taken by the lender for the privilege of paying early. Money spent, not debt cleared. */
     val prepaymentCharged: BigDecimal,
     /** Late fees that landed this month, and on how many debts. */
@@ -137,6 +139,25 @@ data class PayoffPlan(
  * folded into a payoff date — because in such a phase the total owed is rising, and no ordering
  * changes that.
  */
+/**
+ * An emergency fund that is filled before any spare money goes at the debts.
+ *
+ * Carried into the simulation rather than netted off the surplus beforehand, because it stops
+ * once it is full: a forecast that subtracted it for the whole run would push every payoff date
+ * out by months that never happen.
+ */
+data class CushionPlan(
+    val target: BigDecimal,
+    val saved: BigDecimal,
+) {
+    val shortfall: BigDecimal get() = (target - saved).max(BigDecimal.ZERO)
+    val isFull: Boolean get() = shortfall <= BigDecimal.ZERO
+
+    companion object {
+        val NONE = CushionPlan(BigDecimal.ZERO, BigDecimal.ZERO)
+    }
+}
+
 object DebtPlanner {
 
     /** How far ahead to simulate before giving up: long enough that any real plan finishes,
@@ -153,6 +174,7 @@ object DebtPlanner {
         strategy: PayoffStrategy,
         weights: PlanWeights = PlanWeights.DEFAULT,
         whatIf: WhatIf = WhatIf.NONE,
+        cushion: CushionPlan = CushionPlan.NONE,
         horizonMonths: Int = HORIZON_MONTHS,
     ): PayoffPlan {
         val live = debts.filter { it.totalOwed > BigDecimal.ZERO }.map { Running(it) }
@@ -180,6 +202,7 @@ object DebtPlanner {
         var totalPenalties = BigDecimal.ZERO
         var penaltyMonths = 0
         var worstCashLeft: BigDecimal? = null
+        var cushionLeft = cushion.shortfall
 
         for (index in 1..horizonMonths) {
             val month = startMonth.plusMonths((index - 1).toLong())
@@ -189,7 +212,13 @@ object DebtPlanner {
             // 1. Accrue, each at its own rate.
             var interestThisMonth = BigDecimal.ZERO
             outstanding.forEach { d ->
-                val interest = (d.principal * d.source.monthlyRate).setScale(2, RoundingMode.HALF_UP)
+                // A subsidised loan costs nothing until repayment begins. Accruing it and
+                // forgiving it later would show arrears nobody ever has to pay.
+                val interest = if (d.source.interestIsCoveredIn(month)) {
+                    BigDecimal.ZERO
+                } else {
+                    (d.principal * d.source.monthlyRate).setScale(2, RoundingMode.HALF_UP)
+                }
                 d.accruedThisMonth = interest
                 interestThisMonth += interest
             }
@@ -204,8 +233,13 @@ object DebtPlanner {
             var penaltyThisMonth = BigDecimal.ZERO
             var penaltyDebts = 0
             outstanding.forEach { d ->
-                val due = (d.source.minimumPayment ?: d.accruedThisMonth)
-                    .min(d.principal + d.arrears + d.accruedThisMonth)
+                // Nothing is due on a debt whose repayment has not started.
+                val due = if (d.source.isDormantIn(month)) {
+                    BigDecimal.ZERO
+                } else {
+                    (d.source.minimumPayment ?: d.accruedThisMonth)
+                        .min(d.principal + d.arrears + d.accruedThisMonth)
+                }
                 requiredThisMonth += due
                 val paid = due.min(available)
                 available -= paid
@@ -245,13 +279,21 @@ object DebtPlanner {
             val cashLeft = (surplus - requiredThisMonth).setScale(2, RoundingMode.HALF_UP)
             worstCashLeft = worstCashLeft?.min(cashLeft) ?: cashLeft
 
-            // 4. Everything left attacks one debt — unless this is the do-nothing baseline.
+            // 4. The cushion comes first, and only while it is still short.
+            var toCushionThisMonth = BigDecimal.ZERO
+            if (cushionLeft > BigDecimal.ZERO && available > BigDecimal.ZERO) {
+                toCushionThisMonth = cushionLeft.min(available).setScale(2, RoundingMode.HALF_UP)
+                cushionLeft -= toCushionThisMonth
+                available -= toCushionThisMonth
+            }
+
+            // 5. Everything left attacks one debt — unless this is the do-nothing baseline.
             var extraToTarget = BigDecimal.ZERO
             var chargeThisMonth = BigDecimal.ZERO
             var targetId: String? = null
             var targetName: String? = null
             if (!strategy.isBaseline && available > BigDecimal.ZERO) {
-                val candidates = outstanding.filterNot { it.isSettledNow }
+                val candidates = outstanding.filterNot { it.isSettledNow || it.source.isDormantIn(month) }
                 val target = pickTarget(candidates, strategy, weights, month)
                 if (target != null) {
                     targetId = target.source.id
@@ -304,6 +346,7 @@ object DebtPlanner {
                 targetDebtId = targetId,
                 targetDebtName = targetName,
                 extraToTarget = extraToTarget,
+                toCushion = toCushionThisMonth,
                 prepaymentCharged = chargeThisMonth,
                 penaltyCharged = penaltyThisMonth.setScale(2, RoundingMode.HALF_UP),
                 penaltyDebtCount = penaltyDebts,
@@ -397,6 +440,16 @@ object DebtPlanner {
             compareByDescending<Running> { it.source.carriesPenaltyRisk }
                 .thenByDescending { it.source.latePenaltyAmount }
                 .thenBy { it.source.dueMonth ?: YearMonth.of(9999, 12) },
+        )
+
+        // Pinned first; then the dearest money; ties to the smaller balance, because clearing it
+        // outright frees its payment sooner. A debt charging nothing is left until last — there
+        // is no hurry about money that is not growing.
+        PayoffStrategy.SIMPLE_PLAN -> outstanding.minWithOrNull(
+            compareByDescending<Running> { it.source.pinned }
+                .thenBy { it.source.annualRatePercent <= 0.0 }
+                .thenByDescending { it.source.annualRatePercent }
+                .thenBy { it.balance },
         )
 
         PayoffStrategy.WEIGHTED -> {

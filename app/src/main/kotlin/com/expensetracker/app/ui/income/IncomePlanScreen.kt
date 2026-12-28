@@ -62,6 +62,8 @@ fun IncomePlanScreen(
 
     var livingText by remember { mutableStateOf("") }
     var bufferText by remember { mutableStateOf("") }
+    var cushionTargetText by remember { mutableStateOf("") }
+    var cushionSavedText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<PhaseEditTarget?>(null) }
 
     // Fill the fields from storage once it has loaded, without stamping over typing afterwards.
@@ -70,6 +72,12 @@ fun IncomePlanScreen(
             if (livingText.isBlank()) livingText = state.monthlyLivingCost.toPlainString()
             if (bufferText.isBlank() && state.monthlyBuffer > BigDecimal.ZERO) {
                 bufferText = state.monthlyBuffer.toPlainString()
+            }
+            if (cushionTargetText.isBlank() && state.cushionTarget > BigDecimal.ZERO) {
+                cushionTargetText = state.cushionTarget.toPlainString()
+            }
+            if (cushionSavedText.isBlank() && state.cushionSaved > BigDecimal.ZERO) {
+                cushionSavedText = state.cushionSaved.toPlainString()
             }
         }
     }
@@ -112,15 +120,41 @@ fun IncomePlanScreen(
             )
         }
         item {
+            OutlinedTextField(
+                value = cushionTargetText,
+                onValueChange = { cushionTargetText = it },
+                label = { Text("Cushion target (₹)") },
+                supportingText = {
+                    Text("An emergency fund to build before spare money starts going at the debts.")
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            OutlinedTextField(
+                value = cushionSavedText,
+                onValueChange = { cushionSavedText = it },
+                label = { Text("Cushion saved so far (₹)") },
+                supportingText = { Text("Once this reaches the target, every spare rupee goes at the debts.") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
             Button(
                 onClick = {
                     viewModel.saveLivingCost(
                         livingCost = livingText.toAmountOrZero(),
                         buffer = bufferText.toAmountOrZero(),
+                        cushionTarget = cushionTargetText.toAmountOrZero(),
+                        cushionSaved = cushionSavedText.toAmountOrZero(),
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Save living cost") }
+            ) { Text("Save living cost and cushion") }
         }
 
         item { HorizontalDivider() }

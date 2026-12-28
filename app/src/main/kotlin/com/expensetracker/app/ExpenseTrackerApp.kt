@@ -19,6 +19,7 @@ import com.expensetracker.app.data.repository.SettingsRepository
 import com.expensetracker.app.data.repository.TransactionRepository
 import com.expensetracker.app.data.repository.loadOrSeedKeywordRules
 import com.expensetracker.app.diagnostics.CrashLog
+import com.expensetracker.app.notify.MonthlyPlanReminder
 import com.expensetracker.app.notify.NotificationChannels
 import com.expensetracker.app.worker.WeeklySummaryWorker
 import com.expensetracker.core.categorize.CategoryEngine
@@ -61,6 +62,8 @@ class ExpenseTrackerApp : Application() {
         super.onCreate()
         CrashLog.installUncaughtExceptionLogger(this)
         NotificationChannels.createAll(this)
+        // Booked here as well as at boot, so a fresh install does not wait for a restart.
+        MonthlyPlanReminder.scheduleNext(this)
 
         database = AppDatabase.getInstance(this)
         settingsRepository = SettingsRepository(this)

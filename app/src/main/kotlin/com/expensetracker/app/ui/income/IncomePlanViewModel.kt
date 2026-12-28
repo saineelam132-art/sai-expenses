@@ -26,6 +26,8 @@ data class IncomePlanUiState(
     val phases: List<PhaseRow> = emptyList(),
     val monthlyLivingCost: BigDecimal = BigDecimal.ZERO,
     val monthlyBuffer: BigDecimal = BigDecimal.ZERO,
+    val cushionTarget: BigDecimal = BigDecimal.ZERO,
+    val cushionSaved: BigDecimal = BigDecimal.ZERO,
     val hasSettings: Boolean = false,
 ) {
     val isComplete: Boolean get() = phases.isNotEmpty() && hasSettings
@@ -57,17 +59,26 @@ class IncomePlanViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
             },
             monthlyLivingCost = living,
             monthlyBuffer = buffer,
+            cushionTarget = settings?.cushionTarget ?: BigDecimal.ZERO,
+            cushionSaved = settings?.cushionSaved ?: BigDecimal.ZERO,
             hasSettings = settings != null,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IncomePlanUiState())
 
-    fun saveLivingCost(livingCost: BigDecimal, buffer: BigDecimal) {
+    fun saveLivingCost(
+        livingCost: BigDecimal,
+        buffer: BigDecimal,
+        cushionTarget: BigDecimal,
+        cushionSaved: BigDecimal,
+    ) {
         viewModelScope.launch {
             runCatching {
                 dao.upsertSettings(
                     IncomePlanSettingsEntity(
                         monthlyLivingCost = livingCost.max(BigDecimal.ZERO),
                         monthlyBuffer = buffer.max(BigDecimal.ZERO),
+                        cushionTarget = cushionTarget.max(BigDecimal.ZERO),
+                        cushionSaved = cushionSaved.max(BigDecimal.ZERO),
                     ),
                 )
             }.onFailure { CrashLog.record(app, "saveLivingCost", it) }

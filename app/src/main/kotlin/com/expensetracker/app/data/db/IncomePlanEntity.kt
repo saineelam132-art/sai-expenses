@@ -39,6 +39,15 @@ data class IncomePlanSettingsEntity(
     /** Held back every month and never put towards debt. Default zero: someone who wants no
      * cushion should not have one imposed, and someone who does can say so. */
     val monthlyBuffer: BigDecimal = BigDecimal.ZERO,
+    /**
+     * The emergency fund to build before spare money starts going at the debts.
+     *
+     * Zero by default. Someone with no cushion stops following their plan the first time a tyre
+     * needs replacing, but imposing one on someone who does not want it is just as wrong.
+     */
+    val cushionTarget: BigDecimal = BigDecimal.ZERO,
+    /** How much of that target is already set aside. Typed in, like everything else here. */
+    val cushionSaved: BigDecimal = BigDecimal.ZERO,
 ) {
     companion object {
         const val SINGLETON_ID = 1
