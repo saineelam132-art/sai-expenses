@@ -157,6 +157,27 @@ fun IncomePlanScreen(
             ) { Text("Save living cost and cushion") }
         }
 
+        // The plan needs both halves. Adding phases and never tapping Save leaves the Family tab
+        // saying there is no plan, with no hint as to why — which looks like the screen is broken.
+        if (!state.hasSettings) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Text(
+                        "Not saved yet. The plan needs your living cost as well as your income " +
+                            "phases, so tap Save above or the Family tab will keep saying there is " +
+                            "no plan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+        }
+
         item { HorizontalDivider() }
 
         item {
@@ -244,12 +265,18 @@ private fun PhaseDialog(
 ) {
     var label by remember { mutableStateOf(existing?.label.orEmpty()) }
     var income by remember { mutableStateOf(existing?.monthlyIncome?.toPlainString().orEmpty()) }
-    var start by remember { mutableStateOf(existing?.startMonth?.toInputText() ?: YearMonth.now().toInputText()) }
+    // Month and year are separate fields on purpose. A single "MM/YYYY" box needs a slash, and
+    // the number keypad Android shows for a numeric field has no slash key — so the month could
+    // not be typed at all, the field stayed red, and Save never enabled.
+    val now = YearMonth.now()
+    var startMonthText by remember { mutableStateOf((existing?.startMonth ?: now).monthValue.toString()) }
+    var startYearText by remember { mutableStateOf((existing?.startMonth ?: now).year.toString()) }
     var openEnded by remember { mutableStateOf(existing?.endMonth == null) }
-    var end by remember { mutableStateOf(existing?.endMonth?.toInputText().orEmpty()) }
+    var endMonthText by remember { mutableStateOf(existing?.endMonth?.monthValue?.toString().orEmpty()) }
+    var endYearText by remember { mutableStateOf(existing?.endMonth?.year?.toString().orEmpty()) }
 
-    val startMonth = start.toYearMonthOrNull()
-    val endMonth = if (openEnded) null else end.toYearMonthOrNull()
+    val startMonth = monthFrom(startMonthText, startYearText)
+    val endMonth = if (openEnded) null else monthFrom(endMonthText, endYearText)
     val canSave = startMonth != null &&
         income.toAmountOrNull() != null &&
         (openEnded || (endMonth != null && endMonth >= startMonth))
@@ -273,14 +300,28 @@ private fun PhaseDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                 )
-                OutlinedTextField(
-                    value = start,
-                    onValueChange = { start = it },
-                    label = { Text("Starts (MM/YYYY)") },
-                    isError = startMonth == null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                )
+                Text("Starts", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = startMonthText,
+                        onValueChange = { startMonthText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Month") },
+                        placeholder = { Text("1-12") },
+                        isError = startMonth == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = startYearText,
+                        onValueChange = { startYearText = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Year") },
+                        isError = startMonth == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = openEnded, onCheckedChange = { openEnded = it })
                     Text(
@@ -289,14 +330,29 @@ private fun PhaseDialog(
                     )
                 }
                 if (!openEnded) {
-                    OutlinedTextField(
-                        value = end,
-                        onValueChange = { end = it },
-                        label = { Text("Last month (MM/YYYY)") },
-                        isError = endMonth == null || (startMonth != null && endMonth < startMonth),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                    )
+                    Text("Last month", style = MaterialTheme.typography.labelMedium)
+                    val endBad = endMonth == null || (startMonth != null && endMonth < startMonth)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = endMonthText,
+                            onValueChange = { endMonthText = it.filter(Char::isDigit).take(2) },
+                            label = { Text("Month") },
+                            placeholder = { Text("1-12") },
+                            isError = endBad,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = endYearText,
+                            onValueChange = { endYearText = it.filter(Char::isDigit).take(4) },
+                            label = { Text("Year") },
+                            isError = endBad,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1.2f),
+                        )
+                    }
                 }
             }
         },
@@ -314,9 +370,9 @@ private fun PhaseDialog(
     )
 }
 
-private fun YearMonth.toInputText(): String = MonthInput.format(this)
-
-private fun String.toYearMonthOrNull(): YearMonth? = MonthInput.parse(this)
+/** A month from the two fields, reusing the parser that is already tested. */
+private fun monthFrom(monthText: String, yearText: String): YearMonth? =
+    MonthInput.parse("${monthText.trim()}/${yearText.trim()}")
 
 internal fun String.toAmountOrNull(): BigDecimal? =
     trim().replace(",", "").takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()
