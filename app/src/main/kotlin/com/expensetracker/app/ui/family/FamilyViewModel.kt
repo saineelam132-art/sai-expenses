@@ -634,6 +634,66 @@ class FamilyViewModel(private val app: ExpenseTrackerApp) : ViewModel() {
         }
     }
 
+    /**
+     * Closes a debt for whatever was actually handed over to close it.
+     *
+     * "Mark settled" alone said the debt was gone without recording that anything was paid, and
+     * "Pay principal" reduced the balance without ever closing it — so a loan settled for a
+     * figure that was not exactly principal-plus-interest could not be recorded at all. The
+     * settlement figure is usually negotiated, and it is the number that actually left the bank
+     * account, so it is what gets stored.
+     */
+    fun settleDebt(debt: FamilyDebtEntity, amountPaid: BigDecimal) {
+        viewModelScope.launch {
+            runCatching {
+                val valuation = debt.evaluateAsOf(LocalDate.now())
+                val toInterest = valuation.accruedInterest.min(amountPaid).max(BigDecimal.ZERO)
+                val toPrincipal = (amountPaid - toInterest).max(BigDecimal.ZERO)
+
+                familyDao.upsertDebt(
+                    debt.copy(
+                        interestPaidAmount = debt.interestPaidAmount + toInterest,
+                        // Settled means nothing is left, whatever the arithmetic said it would
+                        // be: a lender who accepts less has written off the difference, and a
+                        // residue left behind here would haunt every later total.
+                        repaidAmount = debt.principalAmount,
+                        isSettled = true,
+                        notes = settlementNote(debt, amountPaid, toPrincipal),
+                    ),
+                )
+            }.onFailure { CrashLog.record(app, "settleDebt", it) }
+        }
+    }
+
+    /** Keeps the original note and appends what the settlement actually was. */
+    private fun settlementNote(
+        debt: FamilyDebtEntity,
+        amountPaid: BigDecimal,
+        toPrincipal: BigDecimal,
+    ): String {
+        val owed = debt.evaluateAsOf(LocalDate.now()).totalPayableToday
+        val written = (owed - amountPaid).setScale(2, RoundingMode.HALF_UP)
+        val line = buildString {
+            append("Settled on ")
+            append(LocalDate.now())
+            append(" for ")
+            append(amountPaid.toPlainString())
+            if (written > BigDecimal.ZERO) {
+                append("; ")
+                append(written.toPlainString())
+                append(" written off")
+            } else if (written < BigDecimal.ZERO) {
+                append("; ")
+                append(written.negate().toPlainString())
+                append(" more than was owed")
+            }
+            append(" (")
+            append(toPrincipal.toPlainString())
+            append(" against principal)")
+        }
+        return listOfNotNull(debt.notes?.takeIf { it.isNotBlank() }, line).joinToString(" · ")
+    }
+
     fun toggleSettled(debt: FamilyDebtEntity) {
         viewModelScope.launch {
             runCatching { familyDao.upsertDebt(debt.copy(isSettled = !debt.isSettled)) }

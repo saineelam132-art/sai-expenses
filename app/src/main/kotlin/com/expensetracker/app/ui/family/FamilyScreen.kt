@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -58,6 +59,8 @@ import com.expensetracker.app.data.db.isMine
 import com.expensetracker.app.data.db.notYetRepaying
 import com.expensetracker.app.data.db.resolvedDueDate
 import com.expensetracker.app.ui.AppViewModelFactory
+import com.expensetracker.app.ui.charts.DebtStack
+import com.expensetracker.app.ui.charts.DebtStackChart
 import com.expensetracker.app.ui.theme.Caution
 import com.expensetracker.app.ui.theme.Credit
 import com.expensetracker.core.debt.DebtPlanComparison
@@ -87,6 +90,7 @@ fun FamilyScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddDebtFor by remember { mutableStateOf<DebtHolder?>(null) }
     var repayTarget by remember { mutableStateOf<FamilyDebtEntity?>(null) }
+    var settleTarget by remember { mutableStateOf<FamilyDebtEntity?>(null) }
     var showAddSisterExpense by remember { mutableStateOf(false) }
     var showAllPlans by remember { mutableStateOf(false) }
     var showWhatIf by remember { mutableStateOf(false) }
@@ -100,16 +104,23 @@ fun FamilyScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedTab) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Father") })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Mother") })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Me") })
-            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Sister") })
+        // "Everyone" first, because the question on opening this tab is usually "where do we
+        // stand", not "what does one particular person owe". Hopping four tabs to assemble that
+        // in your head was the complaint.
+        ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 0.dp) {
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Everyone") })
+            DebtHolder.entries.forEachIndexed { index, holder ->
+                Tab(
+                    selected = selectedTab == index + 1,
+                    onClick = { selectedTab = index + 1 },
+                    text = { Text(holder.displayName) },
+                )
+            }
         }
 
         run {
-            val holder = DebtHolder.entries[selectedTab]
-            val summary = state.holderSummaries.firstOrNull { it.holder == holder }
+            val holder = DebtHolder.entries.getOrNull(selectedTab - 1)
+            val summary = holder?.let { h -> state.holderSummaries.firstOrNull { it.holder == h } }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -143,208 +154,237 @@ fun FamilyScreen(
                     item { OutlookList(monthPlan, inr) }
                 }
 
-                item {
-                    Card(shape = RoundedCornerShape(16.dp)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                // Tab 0: everyone at once. Each person's debts under their own heading, then
+                // one bar per lender showing what was borrowed against what the interest has
+                // added. No tab-hopping to assemble the picture in your head.
+                if (holder == null) {
+                    item { EveryoneOverviewCard(state, inr) }
+                    state.holderSummaries.filter { it.debts.any { row -> !row.debt.isSettled } }
+                        .forEach { personSummary ->
+                            item {
                                 Text(
-                                    "${holder.displayName}'s Debt Summary",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Button(onClick = { showAddDebtFor = holder }) { Text("+ Add Debt") }
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Principal Remaining")
-                                Text(inr.format(summary?.totalPrincipal ?: BigDecimal.ZERO), fontWeight = FontWeight.SemiBold)
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Live Accrued Interest")
-                                Text(
-                                    inr.format(summary?.totalAccruedInterest ?: BigDecimal.ZERO),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                            // What these debts demand every month regardless of any plan: the
-                            // instalments where there are any, the interest where there are not.
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Minimum Every Month")
-                                Text(
-                                    inr.format(summary?.monthlyPayment ?: BigDecimal.ZERO),
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            HorizontalDivider()
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Total Payable Today", fontWeight = FontWeight.Bold)
-                                Text(
-                                    inr.format(summary?.totalPayableNow ?: BigDecimal.ZERO),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    "${personSummary.holder.displayName} — ${inr.format(personSummary.totalPayableNow)}",
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            items(
+                                personSummary.debts.filterNot { it.debt.isSettled },
+                                key = { "overview-" + it.debt.id },
+                            ) { row ->
+                                OverviewDebtRow(row, state.emiWarnings[row.debt.id] != null, inr)
+                            }
                         }
-                    }
-                }
-
-                // How the recommended plan treats this person in particular. The plan is run
-                // across the whole family, so without this a person can see what they owe but
-                // never what is being done about it.
-                state.comparison?.let { comparison ->
-                    item {
-                        PersonPlanCard(
-                            holder = holder,
-                            summary = summary,
-                            comparison = comparison,
-                            inr = inr,
-                        )
-                    }
-                }
-
-                val debts = summary?.debts.orEmpty()
-                if (debts.isEmpty()) {
-                    item {
-                        Text(
-                            "No debts recorded under ${holder.displayName} yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 } else {
-                    items(debts, key = { it.debt.id }) { item ->
-                        val d = item.debt
-                        val v = item.valuation
-                        // A debt somebody else repays is dimmed like a settled one: it is on the
-                        // list because it is part of the family picture, not because it is mine
-                        // to pay. It is in no plan and in no net worth figure.
-                        val notMine = !d.isMine()
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (d.isSettled || notMine) {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                            ),
-                        ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(d.lenderName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    item {
+                        Card(shape = RoundedCornerShape(16.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        if (d.isSettled) "SETTLED" else inr.format(v.totalPayableToday),
+                                        "${holder.displayName}'s Debt Summary",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (d.isSettled) Credit else MaterialTheme.colorScheme.primary,
                                     )
+                                    Button(onClick = { showAddDebtFor = holder }) { Text("+ Add Debt") }
                                 }
-                                Text(
-                                    "Started ${d.startDate.format(dateFormatter)} (${v.elapsedDays} days ago) • " +
-                                        "Rate: ${d.rateValue} ${d.rateMode.unitSuffix} = " +
-                                        "${annualRateText(d.annualRatePercent())} a year (${d.compounding.label})" +
-                                        (d.resolvedDueDate()?.let { " • due ${it.format(dateFormatter)}" } ?: "") +
-                                        (d.minimumPayment?.let { " • ${inr.format(it)}/mo" } ?: ""),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                // The two interest ratios, flagged against the thresholds from
-                                // Settings. A loan that has already cost a fifth of what was
-                                // borrowed should say so where the loan is, not only in a summary.
-                                if (notMine) {
-                                    Text(
-                                        "Repaid by someone else",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Principal Remaining")
+                                    Text(inr.format(summary?.totalPrincipal ?: BigDecimal.ZERO), fontWeight = FontWeight.SemiBold)
                                 }
-                                if (d.notYetRepaying()) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Live Accrued Interest")
                                     Text(
-                                        d.repaymentStartDate?.let {
-                                            "Repayment starts ${it.format(dateFormatter)}" +
-                                                if (d.interestCoveredBySubsidy) {
-                                                    " — interest covered until then"
-                                                } else {
-                                                    ""
-                                                }
-                                        }.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Credit,
-                                    )
-                                }
-                                if (d.pinned) {
-                                    Text(
-                                        "Pinned — paid before the others",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Caution,
-                                    )
-                                }
-                                // Section 6: the instalment that will not finish the job.
-                                state.emiWarnings[d.id]?.let { check ->
-                                    Text(
-                                        "This EMI will not clear the loan in ${check.tenureMonths} " +
-                                            "months. About ${inr.format(check.requiredEmi)} a month " +
-                                            "is needed.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold,
+                                        inr.format(summary?.totalAccruedInterest ?: BigDecimal.ZERO),
+                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.error,
                                     )
                                 }
-                                ratiosById[d.id]?.takeIf { !d.isSettled }?.let { ratio ->
+                                // What these debts demand every month regardless of any plan: the
+                                // instalments where there are any, the interest where there are not.
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Minimum Every Month")
                                     Text(
-                                        "Interest: ${percent(ratio.accruedRatio)} of what was borrowed so far, " +
-                                            "${percent(ratio.projectedRatio)} more to come on minimums only",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (ratio.worstBand == RatioBand.OK) {
-                                            FontWeight.Normal
-                                        } else {
-                                            FontWeight.Bold
-                                        },
-                                        color = bandColor(ratio.worstBand),
+                                        inr.format(summary?.monthlyPayment ?: BigDecimal.ZERO),
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                 }
-                                if (!d.isSettled) {
+                                HorizontalDivider()
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Total Payable Today", fontWeight = FontWeight.Bold)
                                     Text(
-                                        "Principal: ${inr.format(v.remainingPrincipal)}  +  Interest: ${inr.format(v.accruedInterest)}  (~${inr.format(v.monthlyInterestEstimate)}/mo)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
+                                        inr.format(summary?.totalPayableNow ?: BigDecimal.ZERO),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
-                                if (!d.notes.isNullOrBlank()) {
-                                    Text(d.notes, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!d.isSettled) {
-                                        AssistChip(onClick = { repayTarget = d }, label = { Text("Pay Principal") })
+                            }
+                        }
+                    }
+
+                    // How the recommended plan treats this person in particular. The plan is run
+                    // across the whole family, so without this a person can see what they owe but
+                    // never what is being done about it.
+                    state.comparison?.let { comparison ->
+                        item {
+                            PersonPlanCard(
+                                holder = holder,
+                                summary = summary,
+                                comparison = comparison,
+                                inr = inr,
+                            )
+                        }
+                    }
+
+                    val debts = summary?.debts.orEmpty()
+                    if (debts.isEmpty()) {
+                        item {
+                            Text(
+                                "No debts recorded under ${holder.displayName} yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        items(debts, key = { it.debt.id }) { item ->
+                            val d = item.debt
+                            val v = item.valuation
+                            // A debt somebody else repays is dimmed like a settled one: it is on the
+                            // list because it is part of the family picture, not because it is mine
+                            // to pay. It is in no plan and in no net worth figure.
+                            val notMine = !d.isMine()
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (d.isSettled || notMine) {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                ),
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(d.lenderName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            if (d.isSettled) "SETTLED" else inr.format(v.totalPayableToday),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (d.isSettled) Credit else MaterialTheme.colorScheme.primary,
+                                        )
                                     }
-                                    AssistChip(
-                                        onClick = { viewModel.toggleSettled(d) },
-                                        label = { Text(if (d.isSettled) "Reopen" else "Mark Settled") },
+                                    Text(
+                                        "Started ${d.startDate.format(dateFormatter)} (${v.elapsedDays} days ago) • " +
+                                            "Rate: ${d.rateValue} ${d.rateMode.unitSuffix} = " +
+                                            "${annualRateText(d.annualRatePercent())} a year (${d.compounding.label})" +
+                                            (d.resolvedDueDate()?.let { " • due ${it.format(dateFormatter)}" } ?: "") +
+                                            (d.minimumPayment?.let { " • ${inr.format(it)}/mo" } ?: ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    TextButton(onClick = { viewModel.deleteDebt(d) }) {
-                                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                                    // The two interest ratios, flagged against the thresholds from
+                                    // Settings. A loan that has already cost a fifth of what was
+                                    // borrowed should say so where the loan is, not only in a summary.
+                                    if (notMine) {
+                                        Text(
+                                            "Repaid by someone else",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (d.notYetRepaying()) {
+                                        Text(
+                                            d.repaymentStartDate?.let {
+                                                "Repayment starts ${it.format(dateFormatter)}" +
+                                                    if (d.interestCoveredBySubsidy) {
+                                                        " — interest covered until then"
+                                                    } else {
+                                                        ""
+                                                    }
+                                            }.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Credit,
+                                        )
+                                    }
+                                    if (d.pinned) {
+                                        Text(
+                                            "Pinned — paid before the others",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Caution,
+                                        )
+                                    }
+                                    // Section 6: the instalment that will not finish the job.
+                                    state.emiWarnings[d.id]?.let { check ->
+                                        Text(
+                                            "This EMI will not clear the loan in ${check.tenureMonths} " +
+                                                "months. About ${inr.format(check.requiredEmi)} a month " +
+                                                "is needed.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                    ratiosById[d.id]?.takeIf { !d.isSettled }?.let { ratio ->
+                                        Text(
+                                            "Interest: ${percent(ratio.accruedRatio)} of what was borrowed so far, " +
+                                                "${percent(ratio.projectedRatio)} more to come on minimums only",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (ratio.worstBand == RatioBand.OK) {
+                                                FontWeight.Normal
+                                            } else {
+                                                FontWeight.Bold
+                                            },
+                                            color = bandColor(ratio.worstBand),
+                                        )
+                                    }
+                                    if (!d.isSettled) {
+                                        Text(
+                                            "Principal: ${inr.format(v.remainingPrincipal)}  +  Interest: ${inr.format(v.accruedInterest)}  (~${inr.format(v.monthlyInterestEstimate)}/mo)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    if (!d.notes.isNullOrBlank()) {
+                                        Text(d.notes, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (!d.isSettled) {
+                                            AssistChip(onClick = { repayTarget = d }, label = { Text("Pay Principal") })
+                                            AssistChip(
+                                                onClick = { settleTarget = d },
+                                                label = { Text("Settle up") },
+                                            )
+                                        }
+                                        AssistChip(
+                                            onClick = { viewModel.toggleSettled(d) },
+                                            label = { Text(if (d.isSettled) "Reopen" else "Mark Settled") },
+                                        )
+                                        TextButton(onClick = { viewModel.deleteDebt(d) }) {
+                                            Text("Delete", color = MaterialTheme.colorScheme.error)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (selectedTab == SISTER_TAB) {
-                    sisterExpenseSection(
-                        state = state,
-                        inr = inr,
-                        dateFormatter = dateFormatter,
-                        onAdd = { showAddSisterExpense = true },
-                        onRemove = viewModel::deleteSisterExpense,
-                    )
+                    if (holder == DebtHolder.SISTER) {
+                        sisterExpenseSection(
+                            state = state,
+                            inr = inr,
+                            dateFormatter = dateFormatter,
+                            onAdd = { showAddSisterExpense = true },
+                            onRemove = viewModel::deleteSisterExpense,
+                        )
+                    }
+
                 }
 
                 // The eight-plan comparison, the charts, the what-if panel and the weight
@@ -441,6 +481,18 @@ fun FamilyScreen(
             onConfirm = { draft ->
                 viewModel.addDebt(holder, draft)
                 showAddDebtFor = null
+            },
+        )
+    }
+
+    settleTarget?.let { debt ->
+        SettleDebtDialog(
+            debt = debt,
+            inr = inr,
+            onDismiss = { settleTarget = null },
+            onConfirm = { amount ->
+                viewModel.settleDebt(debt, amount)
+                settleTarget = null
             },
         )
     }
@@ -1239,9 +1291,6 @@ private fun MonthByMonthDialog(
     )
 }
 
-/** The Sister tab. Her debts are listed like anyone else's; her exam expenses follow them. */
-private const val SISTER_TAB = 3
-
 /** How many months the table draws at once. Not a limit on how long a plan may be. */
 private const val MAX_TABLE_MONTHS = 60
 
@@ -1820,6 +1869,185 @@ private fun FamilyTotalCard(state: FamilyUiState, inr: NumberFormat) {
                     },
                 inr = inr,
             )
+        }
+    }
+}
+
+/**
+ * Closes a debt for what was actually paid to close it.
+ *
+ * Pre-filled with what is owed today, because that is usually the figure — but editable, because
+ * a settled debt is very often settled for less, and that difference is the single most useful
+ * thing to record. Marking it settled without a figure threw that away.
+ */
+@Composable
+private fun SettleDebtDialog(
+    debt: FamilyDebtEntity,
+    inr: NumberFormat,
+    onDismiss: () -> Unit,
+    onConfirm: (BigDecimal) -> Unit,
+) {
+    val owed = remember(debt.id) { debt.evaluateAsOf(LocalDate.now()).totalPayableToday }
+    var amountText by remember(debt.id) { mutableStateOf(owed.toPlainString()) }
+    val amount = amountText.trim().toBigDecimalOrNull()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settle up: ${debt.lenderName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Owed today: ${inr.format(owed)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount you actually paid (₹)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val difference = amount?.let { owed - it }
+                when {
+                    difference == null -> Unit
+                    difference > BigDecimal.ZERO -> Text(
+                        "${inr.format(difference)} written off. The debt closes at zero either way.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Credit,
+                    )
+                    difference < BigDecimal.ZERO -> Text(
+                        "${inr.format(difference.negate())} more than was owed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Caution,
+                    )
+                    else -> Text(
+                        "Paid in full.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Credit,
+                    )
+                }
+                Text(
+                    "This closes the debt and writes the figure into its notes. It stops counting " +
+                        "towards the plan, the family total and your net worth.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = amount != null && amount >= BigDecimal.ZERO,
+                onClick = { amount?.let(onConfirm) },
+            ) { Text("Settle") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * The whole picture on one card: every live debt as a bar, principal against interest.
+ *
+ * The bars are drawn from today's valuations, so they lengthen as interest accrues and shorten
+ * the moment a payment or a settlement is recorded. A debt whose blue segment never moves while
+ * its orange one keeps growing is an interest-only loan, and that is the shape worth seeing.
+ */
+@Composable
+private fun EveryoneOverviewCard(state: FamilyUiState, inr: NumberFormat) {
+    val stacks = remember(state.holderSummaries) {
+        state.holderSummaries.flatMap { summary ->
+            summary.debts.map { row ->
+                DebtStack(
+                    lenderName = row.debt.lenderName,
+                    owner = summary.holder.displayName,
+                    principal = row.valuation.remainingPrincipal.toDouble(),
+                    interest = row.valuation.accruedInterest.toDouble(),
+                    annualRatePercent = row.debt.annualRatePercent(),
+                    settled = row.debt.isSettled,
+                )
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "Every debt, biggest first",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            DebtStackChart(stacks = stacks, valueLabel = { inr.format(it) })
+        }
+    }
+}
+
+/** A debt on the overview: compact, with its owner, rate and a flag if the EMI will not do. */
+@Composable
+private fun OverviewDebtRow(
+    row: EvaluatedDebt,
+    emiFlagged: Boolean,
+    inr: NumberFormat,
+) {
+    val debt = row.debt
+    val notMine = !debt.isMine()
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (notMine) {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+        ),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    debt.lenderName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    inr.format(row.valuation.totalPayableToday),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                "${inr.format(row.valuation.remainingPrincipal)} borrowed + " +
+                    "${inr.format(row.valuation.accruedInterest)} interest · " +
+                    "${annualRateText(debt.annualRatePercent())} a year",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (notMine) {
+                Text(
+                    "Repaid by someone else",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (debt.pinned) {
+                Text(
+                    "Pinned — paid first",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Caution,
+                )
+            }
+            if (emiFlagged) {
+                Text(
+                    "This EMI will not clear the loan in its tenure",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }

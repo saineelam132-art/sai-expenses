@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.fragment.app.FragmentActivity
@@ -367,10 +369,42 @@ fun AppNavigation(
             }
         },
     ) { innerPadding ->
+        // Swiping sideways moves between the five bottom-tab screens, the way it does between
+        // Chats, Status and Calls. The gesture is attached here rather than rebuilding the
+        // navigation graph as a pager, because every one of these screens scrolls vertically and
+        // only the horizontal drag needs intercepting.
+        val swipeIndex = topLevel.indexOf(current)
         NavHost(
             navController = navController,
             startDestination = Routes.DASHBOARD,
-            modifier = Modifier.padding(innerPadding),
+            modifier = Modifier
+                .padding(innerPadding)
+                .then(
+                    if (swipeIndex >= 0) {
+                        Modifier.pointerInput(swipeIndex) {
+                            var dragged = 0f
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    // A deliberate swipe, not a stray finger on a list.
+                                    val threshold = size.width * 0.18f
+                                    val step = when {
+                                        dragged <= -threshold -> 1
+                                        dragged >= threshold -> -1
+                                        else -> 0
+                                    }
+                                    dragged = 0f
+                                    val next = swipeIndex + step
+                                    if (step != 0 && next in topLevel.indices) {
+                                        navController.navigate(topLevel[next]) { launchSingleTop = true }
+                                    }
+                                },
+                                onDragCancel = { dragged = 0f },
+                            ) { _, amount -> dragged += amount }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             composable(Routes.DASHBOARD) {
                 DashboardScreen(

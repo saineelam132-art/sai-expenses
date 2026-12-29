@@ -549,3 +549,124 @@ private fun EmptyChartNote() {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
+
+/** One lender's bar: what was borrowed and what the interest has added on top. */
+data class DebtStack(
+    val lenderName: String,
+    val owner: String,
+    val principal: Double,
+    val interest: Double,
+    val annualRatePercent: Double,
+    val settled: Boolean = false,
+) {
+    val total: Double get() = principal + interest
+}
+
+/**
+ * Every debt as one bar, principal and interest side by side in different colours.
+ *
+ * Sorted largest first, so the bars run from the biggest down and the shape of the problem is
+ * visible before any number is read. The interest segment is what grows on its own: watching it
+ * lengthen month after month on a loan whose principal never moves is the clearest possible
+ * picture of an interest-only arrangement.
+ *
+ * Drawn from today's valuations, so it changes as interest accrues and the moment a payment or
+ * a settlement is recorded.
+ */
+@Composable
+fun DebtStackChart(
+    stacks: List<DebtStack>,
+    valueLabel: (Double) -> String,
+    modifier: Modifier = Modifier,
+) {
+    val live = stacks.filterNot { it.settled }.sortedByDescending { it.total }
+    if (live.isEmpty()) {
+        EmptyChartNote()
+        return
+    }
+    val widest = live.maxOf { it.total }.coerceAtLeast(0.01)
+
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        live.forEach { stack ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stack.lenderName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        valueLabel(stack.total),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    "${stack.owner} · ${rateLabel(stack.annualRatePercent)} a year",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // One track, two segments, with a surface-coloured gap between them so the join
+                // is visible to someone who cannot tell the two hues apart.
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    val principalShare = (stack.principal / widest).toFloat().coerceIn(0f, 1f)
+                    val interestShare = (stack.interest / widest).toFloat().coerceIn(0f, 1f)
+                    if (principalShare > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(principalShare)
+                                .fillMaxHeight()
+                                .background(DebtChartColors.Blue),
+                        )
+                    }
+                    if (interestShare > 0f) {
+                        Box(Modifier.width(2.dp).fillMaxHeight())
+                        Box(
+                            Modifier
+                                .fillMaxWidth(
+                                    // Of the space left after the principal segment.
+                                    (interestShare / (1f - principalShare).coerceAtLeast(0.001f))
+                                        .coerceIn(0f, 1f),
+                                )
+                                .fillMaxHeight()
+                                .background(DebtChartColors.Orange),
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        "Borrowed ${valueLabel(stack.principal)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Interest ${valueLabel(stack.interest)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        ChartLegend(
+            listOf(
+                "What was borrowed" to DebtChartColors.Blue,
+                "Interest added on top" to DebtChartColors.Orange,
+            ),
+        )
+    }
+}
+
+private fun rateLabel(annualPercent: Double): String =
+    if (annualPercent % 1.0 == 0.0) {
+        "${annualPercent.toInt()}%"
+    } else {
+        String.format(java.util.Locale.US, "%.2f%%", annualPercent)
+    }
