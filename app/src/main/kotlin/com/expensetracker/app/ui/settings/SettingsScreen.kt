@@ -62,6 +62,22 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Which build is actually installed. Without this there was no way to tell a fresh
+        // install from the one already on the phone, so a build that silently failed looked
+        // exactly like a build that changed nothing.
+        item {
+            val version = remember {
+                runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                }.getOrNull() ?: "unknown"
+            }
+            Text(
+                "App version $version",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         item { SectionTitle("Debt payoff plan") }
         item {
             Text(
